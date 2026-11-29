@@ -144,7 +144,7 @@ SSH deploy key: `lktec-bot release run` works out the next version from the Conv
 since the last tag, renders the notes in semantic-release's style and creates the tag and the
 GitHub release with the `release` verb (`contents: write`, an installation token narrowed to the
 repository). Reusable workflow ([`.github/workflows/release.yml`](.github/workflows/release.yml),
-with a `dry-run` input and `version` output for release chains) and caller template
+with `dry-run` and `sha` inputs (release exactly a pinned commit) and a `version` output for release chains) and caller template
 ([`templates/release.yml`](templates/release.yml)). Mode `tag` only; a release pull request
 (`pr`) is planned. The verb `open-pr` (open or update a pull request) and `commit --from` (create
 the branch first) ship with it.

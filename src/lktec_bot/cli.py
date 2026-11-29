@@ -762,9 +762,17 @@ def release_run(
         typer.Option(
             "--sha",
             help="The commit being released (default: the head of the release branch). "
-            "Skipped when the branch has moved on.",
+            "Skipped when the branch has moved on, unless --pin is given.",
         ),
     ] = None,
+    pin: Annotated[
+        bool,
+        typer.Option(
+            "--pin",
+            help="Release exactly --sha even when the branch has moved on (it must be the head "
+            "or an ancestor of it); version, notes, tag and release all end at that commit.",
+        ),
+    ] = False,
     dry_run: Annotated[
         bool,
         typer.Option(
@@ -776,12 +784,15 @@ def release_run(
 
     The next version comes from the Conventional Commits since the highest tag; the tag and the
     GitHub release are created by the release verb. Exit 0 also when there is nothing to
-    release or the branch moved on, 3 when the policy denies, 1 on an error.
+    release or the branch moved on, 3 when the policy denies, 1 on an error. With --pin the
+    commit given by --sha is released even after the branch moved on.
     """
+    if pin and sha is None:
+        raise typer.BadParameter("--pin needs --sha", param_hint="--pin")
     owner, repo, gate = _open_gate(repository)
     server = os.environ.get("GITHUB_SERVER_URL", "").strip() or DEFAULT_SERVER
     with closing(gate):
-        outcome = Release(gate, owner, repo, server_url=server).run(sha, dry_run=dry_run)
+        outcome = Release(gate, owner, repo, server_url=server).run(sha, pin=pin, dry_run=dry_run)
     write_summary(outcome.to_markdown(f"{owner}/{repo}"))
     write_outputs(
         {

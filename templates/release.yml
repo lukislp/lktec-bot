@@ -15,6 +15,9 @@ name: Release
 #   - the old caller of the release workflow of ci-workflows (the file this one replaces)
 #   - .releaserc.json (its rules move to modules.release.rules in .github/lktec-bot.yml)
 #
+# A chain that builds for a long time can pass `with: {sha: <commit>}` to release exactly the commit
+# it built, even when the branch moved on meanwhile (see docs/modules/release.md, "Pinning a commit").
+#
 # Runs of the workflow queue up per branch; a queued run that a newer push replaces is
 # cancelled by GitHub, which is fine because the newer push's run releases.
 #

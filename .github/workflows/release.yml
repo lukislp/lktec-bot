@@ -10,6 +10,12 @@ name: Release (reusable)
 # no tag is ever moved. When the branch moved on since the push that started this run, the run
 # reports `skipped`: the newer push has a run of its own.
 #
+# sha: a commit (40 hex digits) to release exactly, instead of the head of the triggering run.
+# Empty (the default) keeps everything above. A commit that is the head of the branch or an
+# ancestor of it is released at that commit even when the branch moved on since (tag, notes and
+# release end there); a commit that is not on the branch, or a newer release after it, is an
+# error. For builds that run long and must release what they built.
+#
 # dry-run: true works out the version and the notes and writes nothing. A release chain runs this
 # workflow once with dry-run as its first job (it replaces a get-version job), builds with the
 # `version` output, and runs it again without dry-run as its last job.
@@ -20,6 +26,12 @@ on:
         description: Work out the version and notes only; create no tag and no release.
         type: boolean
         default: false
+      sha:
+        description: >-
+          Release exactly this commit (40 hex digits; the head of the default branch or an
+          ancestor of it). Empty: the head of the triggering run, skipped when the branch moved on.
+        type: string
+        default: ""
       bot-repository:
         description: The repository this reusable workflow lives in. Change only in a fork.
         type: string
@@ -123,9 +135,19 @@ jobs:
           LKTEC_BOT_PRIVATE_KEY: ${{ secrets.private-key }}
           REPOSITORY: ${{ github.repository }}
           SHA: ${{ github.sha }}
+          PINNED_SHA: ${{ inputs.sha }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
-          args=(--repository "$REPOSITORY" --sha "$SHA")
+          args=(--repository "$REPOSITORY")
+          if [ -n "$PINNED_SHA" ]; then
+            if [[ ! "$PINNED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::the sha input must be a full commit id of 40 lower-case hex digits"
+              exit 1
+            fi
+            args+=(--sha "$PINNED_SHA" --pin)
+          else
+            args+=(--sha "$SHA")
+          fi
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
