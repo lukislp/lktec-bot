@@ -23,6 +23,7 @@ from tests.fakes import FakeApiFactory, FakeGitHubApi, FakeRepository, FakeToken
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 OLD = "b" * 40
+PINNED = "a" * 40
 DAY = date(2026, 11, 6)
 ENABLED = "version: 1\nmodules:\n  release:\n    enabled: true\n"
 
@@ -59,8 +60,17 @@ class Setup:
         self.factory = FakeApiFactory({POLICY_PATH: policy_text}, self.state)
         self.gate = Gate(self.tokens, self.factory, handlers())
 
-    def run(self, sha: str | None = None, *, dry_run: bool = False) -> ReleaseOutcome:
-        return Release(self.gate, "acme", "widgets").run(sha, dry_run=dry_run, today=DAY)
+    def run(
+        self, sha: str | None = None, *, pin: bool = False, dry_run: bool = False
+    ) -> ReleaseOutcome:
+        return Release(self.gate, "acme", "widgets").run(sha, pin=pin, dry_run=dry_run, today=DAY)
+
+    def pinned(self, *, on_branch: str = "behind", commits: list[CommitInfo] | None = None) -> None:
+        """The branch moved on from ``PINNED``: it is ``on_branch`` relative to the head, and the
+        commits between the last tag and ``PINNED`` are ``commits``."""
+        listed = commits if commits is not None else [info("fix: the pinned one", 2)]
+        self.state.comparisons[(HEAD, PINNED)] = Comparison(on_branch, 1, ())
+        self.state.comparisons[("v1.0.0", PINNED)] = Comparison("ahead", len(listed), tuple(listed))
 
     @property
     def minted(self) -> list[dict[str, str]]:
@@ -173,6 +183,109 @@ def test_a_branch_that_moved_on_is_skipped() -> None:
     assert "main moved on from ffffffffffff to 0123456789ab" in outcome.reason
     assert s.state.releases_created == []
     assert not any(name == "list_tags" for name, _ in s.factory.created[1].calls)
+
+
+def test_pin_releases_a_commit_behind_the_head_at_that_commit() -> None:
+    s = Setup()
+    s.pinned()
+
+    outcome = s.run(PINNED, pin=True)
+
+    assert outcome.decision is Decision.RELEASED
+    # Only the pinned commit's fix counts; the feature at the head does not.
+    assert (outcome.version, outcome.tag) == ("1.0.1", "v1.0.1")
+    [(tag, sha, name, body, latest, prerelease)] = s.state.releases_created
+    assert (tag, sha, name, latest, prerelease) == ("v1.0.1", PINNED, "v1.0.1", True, False)
+    assert "compare/v1.0.0...v1.0.1" in body
+    assert ("compare_commits", ("acme", "widgets", HEAD, PINNED)) in s.factory.created[1].calls
+    assert ("compare_commits", ("acme", "widgets", "v1.0.0", PINNED)) in s.factory.created[1].calls
+
+
+def test_pin_at_the_head_needs_no_ancestry_check() -> None:
+    s = Setup()
+
+    outcome = s.run(HEAD, pin=True)
+
+    assert outcome.decision is Decision.RELEASED
+    assert s.state.releases_created[0][1] == HEAD
+    assert not any(
+        name == "compare_commits" and args[2] == HEAD for name, args in s.factory.created[1].calls
+    )
+
+
+def test_pin_with_a_commit_that_is_not_on_the_branch_is_an_error() -> None:
+    for relation in ("diverged", "ahead"):
+        s = Setup()
+        s.pinned(on_branch=relation)
+
+        outcome = s.run(PINNED, pin=True)
+
+        assert outcome.decision is Decision.ERROR
+        assert outcome.exit_code == 1
+        assert "is not reachable from main" in outcome.reason
+        assert f"'{relation}'" in outcome.reason
+        assert s.state.releases_created == []
+
+
+def test_pin_with_a_newer_release_after_the_commit_is_an_error() -> None:
+    s = Setup(tags={"v1.0.0": OLD, "v1.1.0": OLD})
+    s.pinned()
+    s.state.comparisons[("v1.1.0", PINNED)] = Comparison("behind", 0, ())
+
+    outcome = s.run(PINNED, pin=True)
+
+    assert outcome.decision is Decision.ERROR
+    assert "tag v1.1.0 is not an ancestor" in outcome.reason
+    assert "'behind'" in outcome.reason
+    assert s.state.releases_created == []
+
+
+def test_pin_dry_run_reports_the_pinned_release_and_writes_nothing() -> None:
+    s = Setup()
+    s.pinned()
+
+    outcome = s.run(PINNED, pin=True, dry_run=True)
+
+    assert outcome.decision is Decision.WOULD_RELEASE
+    assert (outcome.version, outcome.tag) == ("1.0.1", "v1.0.1")
+    assert outcome.reason == f"would release v1.0.1 at {PINNED}"
+    assert s.state.releases_created == []
+    assert s.minted == [{"contents": "read"}, {"contents": "read"}]
+
+
+def test_pin_run_again_after_the_release_is_none_and_moves_no_tag() -> None:
+    s = Setup()
+    s.pinned()
+    s.run(PINNED, pin=True)
+    s.state.tags["v1.0.1"] = PINNED
+    s.state.comparisons[("v1.0.1", PINNED)] = Comparison("identical", 0, ())
+
+    second = s.run(PINNED, pin=True)
+
+    assert second.decision is Decision.NONE
+    assert len(s.state.releases_created) == 1
+
+
+def test_pin_with_nothing_releasable_at_the_commit_is_none() -> None:
+    s = Setup()
+    s.pinned(commits=[info("chore: nothing", 2)])
+
+    assert s.run(PINNED, pin=True).decision is Decision.NONE
+
+
+def test_pin_without_a_sha_is_an_error() -> None:
+    outcome = Setup().run(None, pin=True)
+
+    assert outcome.decision is Decision.ERROR
+    assert "needs the commit" in outcome.reason
+
+
+def test_without_pin_a_commit_behind_the_head_is_still_skipped() -> None:
+    s = Setup()
+    s.pinned()
+
+    assert s.run(PINNED).decision is Decision.SKIPPED
+    assert s.state.releases_created == []
 
 
 def test_the_highest_tag_wins_and_prereleases_are_ignored() -> None:
@@ -445,6 +558,24 @@ def test_release_run_with_nothing_to_release_exits_0(wired: Setup, tmp_path: Pat
     assert "none: no releasable commits since v1.0.0" in result.stdout
     values = outputs(tmp_path)
     assert (values["result"], values["decision"], values["version"]) == ("ok", "none", "")
+
+
+def test_release_run_pin_releases_the_commit_behind_the_head(wired: Setup, tmp_path: Path) -> None:
+    wired.pinned()
+
+    result = runner.invoke(app, ["release", "run", "-R", "acme/widgets", "--sha", PINNED, "--pin"])
+
+    assert result.exit_code == 0, result.output
+    assert outputs(tmp_path)["decision"] == "released"
+    assert outputs(tmp_path)["tag"] == "v1.0.1"
+    assert wired.state.releases_created[0][1] == PINNED
+
+
+def test_release_run_pin_without_sha_is_a_usage_error(wired: Setup) -> None:
+    result = runner.invoke(app, ["release", "run", "-R", "acme/widgets", "--pin"])
+
+    assert result.exit_code == 2
+    assert wired.state.releases_created == []
 
 
 def test_release_run_skipped_exits_0(wired: Setup, tmp_path: Path) -> None:

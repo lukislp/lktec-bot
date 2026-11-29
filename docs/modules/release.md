@@ -21,12 +21,13 @@ planned; the policy file is rejected when it asks for it.
 
 ## What it does
 
-### `lktec-bot release run --repository owner/name [--sha SHA] [--dry-run]`
+### `lktec-bot release run --repository owner/name [--sha SHA [--pin]] [--dry-run]`
 
 1. **The head.** Through the gate (`Gate.read`, a token narrowed to `contents: read`) the head of
    the configured `branch` is resolved. When `--sha` is given and the branch has moved on since
    (the head is another commit), the run is `skipped` with exit 0: the push that moved it has a
-   run of its own.
+   run of its own. With `--pin` (needs `--sha`) the run does not skip but releases exactly
+   `SHA` (see [Pinning a commit](#pinning-a-commit)); the next steps then end at `SHA`.
 2. **The last tag.** The tags matching `tag-format` are listed
    (`git/matching-refs/tags/<prefix>`, paginated). The part where `{version}` stands must be a
    strict `X.Y.Z` (no leading zeros, no prerelease, no build metadata); everything else is
@@ -61,6 +62,27 @@ Exit codes: 0 for `released`, `would-release`, `none` and `skipped`, 1 for `erro
 `denied`. A summary line is written to the job summary. A denied run therefore fails the job of
 the reusable workflow, unlike the composite actions, which succeed with `result=denied` unless
 `fail-on-denied` is set.
+
+### Pinning a commit
+
+`--sha SHA --pin` releases `SHA` itself, for a caller that builds at a commit for a long time
+(an app build and its store upload, say) and creates the release only afterwards, while other
+merges moved the branch. Without `--pin` nothing changes: a `--sha` that is not the head is
+`skipped`.
+
+- `SHA` must be the head of the configured `branch` or an ancestor of it:
+  `compare/<head>...<SHA>` must say `behind` or `identical` (that is the compare of the head
+  against `SHA`; GitHub reports the status of its second argument). Anything else (`ahead`,
+  `diverged`) is an `error`, never a skip.
+- The last tag and the commit list are computed as usual but end at `SHA`:
+  `compare/<lastTag>...<SHA>` must say `ahead` or `identical`. `behind` or `diverged` is an
+  `error`, for example because a newer release already exists after `SHA`.
+- The version, the notes, the tag and the release (`target_commitish = SHA`, still the latest
+  release) all refer to `SHA`; commits after `SHA` are not part of it, they go to the next release.
+- `--dry-run` works the same way (decision `would-release`, same outputs).
+- Idempotent: once the release exists, a run for the same `SHA` finds the tag as the last one
+  (`identical`) and ends with `none`; a tag is never moved. If the tag appears between the read
+  and the write, the verb answers `unchanged` (same commit) or fails (another commit).
 
 ### Commits
 
@@ -193,7 +215,17 @@ Some repositories need the next version **before** the tag exists: build an imag
 scan it, deploy it, and release at the end (a `get-version` job, the build jobs, a
 `semantic-release` job). The reusable workflow serves that directly. It has the outputs
 `released` (`"true"` when a release was made or, with `dry-run`, would be made), `decision`,
-`version`, `tag` and `url`:
+`version`, `tag` and `url`. Its inputs are `dry-run`, `sha` and `bot-repository`:
+
+| Input            | Default             | Meaning                                                                    |
+| ---------------- | ------------------- | -------------------------------------------------------------------------- |
+| `dry-run`        | `false`             | Work out version and notes only; create nothing                            |
+| `sha`            | empty               | Release exactly this commit (40 lower-case hex digits, validated before use; passed to `--sha --pin`). Empty: the head of the triggering run, `skipped` when the branch moved on |
+| `bot-repository` | `lukislp/lktec-bot` | The repository the workflow lives in; change only in a fork               |
+
+A chain whose build runs long can pass the commit it built to the last job
+(`with: {sha: <the commit>}`) so the release lands exactly there, even after Renovate or
+Dependabot merges moved the branch.
 
 ```yaml
 jobs:

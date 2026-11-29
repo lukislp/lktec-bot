@@ -91,7 +91,7 @@ class _Plan:
 
 
 class Release:
-    """Releases the head of one repository's release branch through a :class:`Gate`."""
+    """Releases the head (or, pinned, a commit) of a release branch through a :class:`Gate`."""
 
     def __init__(
         self, gate: Gate, owner: str, repo: str, *, server_url: str = DEFAULT_SERVER
@@ -102,21 +102,31 @@ class Release:
         self._server_url = server_url
 
     def run(
-        self, sha: str | None = None, *, dry_run: bool = False, today: date | None = None
+        self,
+        sha: str | None = None,
+        *,
+        pin: bool = False,
+        dry_run: bool = False,
+        today: date | None = None,
     ) -> ReleaseOutcome:
         """Release ``sha`` (default: the branch head) when its history since the last tag holds
         a releasable commit.
 
         A ``sha`` that is no longer the head of the branch is skipped: the push that moved it
-        has a run of its own. With ``dry_run`` nothing is written and no write token is minted.
+        has a run of its own. With ``pin`` the release is cut at ``sha`` itself instead, as long
+        as ``sha`` is the head or an ancestor of it (otherwise an error, never a skip); the
+        version, the notes, the tag and the release all end at ``sha``. With ``dry_run`` nothing
+        is written and no write token is minted.
         """
+        if pin and sha is None:
+            return ReleaseOutcome(Decision.ERROR, "pinning a release needs the commit (--sha)")
         day = today or datetime.now(UTC).date()
         read = self._gate.read(
             self._owner,
             self._repo,
             MODULE,
             READ_PERMISSIONS,
-            lambda api, policy: self._plan(api, policy, sha, day),
+            lambda api, policy: self._plan(api, policy, sha, pin, day),
         )
         warnings = read.warnings
         if read.failure is not None or read.value is None:
@@ -161,7 +171,7 @@ class Release:
             (*warnings, *result.warnings),
         )
 
-    def _plan(self, api: GitHubApi, policy: Policy, sha: str | None, day: date) -> _Plan:
+    def _plan(self, api: GitHubApi, policy: Policy, sha: str | None, pin: bool, day: date) -> _Plan:
         options = ReleaseOptions.model_validate(policy.modules[MODULE].options)
         if sha is not None:
             # Git prints object ids in lower case; a caller may still hand one over upper-cased.
@@ -172,12 +182,16 @@ class Release:
         if head is None:
             raise RuntimeError(f"the release branch {options.branch!r} does not exist")
         if sha is not None and sha != head:
-            return _Plan(
-                skip=(
-                    f"{options.branch} moved on from {sha[:12]} to {head[:12]}; "
-                    "the run for the newer push releases"
+            if not pin:
+                return _Plan(
+                    skip=(
+                        f"{options.branch} moved on from {sha[:12]} to {head[:12]}; "
+                        "the run for the newer push releases"
+                    )
                 )
-            )
+            self._require_on_branch(api, options.branch, sha, head)
+            # From here on the release is cut at the pinned commit, not at the head.
+            head = sha
 
         previous = highest_version(
             api.list_tags(self._owner, self._repo, options.prefix), options.prefix, options.suffix
@@ -216,6 +230,19 @@ class Release:
             options=options,
         )
         return _Plan(head=head, version=version, tag=tag, notes=notes)
+
+    def _require_on_branch(self, api: GitHubApi, branch: str, sha: str, head: str) -> None:
+        """Fail unless ``sha`` is an ancestor of the branch ``head`` (the head itself is fine).
+
+        Comparing ``head...sha`` says ``behind`` for an ancestor; anything else (``ahead``,
+        ``diverged``) means ``sha`` is not part of the branch's history.
+        """
+        comparison = api.compare_commits(self._owner, self._repo, head, sha)
+        if comparison.status not in ("behind", "identical"):
+            raise RuntimeError(
+                f"cannot pin the release: {sha[:12]} is not reachable from {branch} "
+                f"(head {head[:12]}, compare says {comparison.status!r})"
+            )
 
     def _commits_since(self, api: GitHubApi, tag: str | None, head: str) -> list[CommitInfo]:
         """The commits ``head`` adds to ``tag``, oldest first; all of its history without a tag."""
