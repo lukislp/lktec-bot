@@ -12,7 +12,8 @@ name: Lockfiles (reusable)
 #
 # source:     looks up which commit of this workflow the run uses, so that both other jobs
 #             install the bot from there. No secret, no checkout of anything.
-# regenerate: checks out the pull request head and runs the ecosystem commands. It holds NO secret
+# regenerate: checks out the pull request head (with its submodules when the caller sets
+#             `submodules`) and runs the ecosystem commands. It holds NO secret
 #             (the App id and key are referenced by the commit job only). When the policy of the
 #             DEFAULT branch declares `derived` generators, it then runs them (lktec-bot lockfiles
 #             derive) in a tree of the default branch's history that carries only the pull
@@ -55,6 +56,15 @@ on:
           gets them.
         type: string
         default: ""
+      submodules:
+        description: >-
+          Also check out the git submodules of the pull request head (not recursively) in the job
+          WITHOUT secrets, for a project that references one (a .NET ProjectReference into a
+          submodule). Public submodules on the same GitHub host only: they are fetched with the
+          job's read-only token, which reads the calling repository and nothing private elsewhere.
+          Nothing inside a submodule is ever handed over or committed.
+        type: boolean
+        default: false
       bot-repository:
         description: The repository this reusable workflow lives in. Change only in a fork.
         type: string
@@ -168,6 +178,13 @@ jobs:
           # for derived files, are available locally.
           fetch-depth: 0
           persist-credentials: false
+          # Off unless the caller asks for it (the action's own default). The submodules are the
+          # ones the pull request head pins, so their content is as untrusted as the rest of the
+          # checkout, and like it only ever reaches this job. No token or SSH key is set here on
+          # purpose: the job's read-only token cannot read a private repository other than the
+          # caller, so only public submodules work, and persist-credentials stays off, so no
+          # token is left in the configuration of the checkout or of a submodule.
+          submodules: ${{ inputs.submodules }}
       # Read before any code of the pull request runs. Only a cheap pre-check that spares the
       # bot's installation to repositories that declare no generator: `lktec-bot lockfiles
       # derive` parses and validates the policy itself, and the commit job admits derived files
@@ -335,7 +352,11 @@ jobs:
           : > "$handover/manifest.txt"
           changed=false
           # Only tracked files that changed (the lock files); untracked build output stays out,
-          # and so does every file that is not a known lock file name.
+          # and so does every file that is not a known lock file name. Submodules are left out of
+          # the comparison altogether: a restore may rewrite a lock file inside one (input
+          # `submodules`), and that file belongs to another repository. git names a changed
+          # submodule by its directory only, never by a path inside it; ignoring them keeps a
+          # submodule whose directory is called like a lock file out as well.
           while IFS= read -r -d '' path; do
             case "${path##*/}" in
               uv.lock | packages.lock.json) ;;
@@ -350,7 +371,7 @@ jobs:
             printf '%s\n' "$path" >> "$handover/manifest.txt"
             echo "changed: $path"
             changed=true
-          done < <(git diff --name-only -z)
+          done < <(git diff --name-only -z --ignore-submodules=all)
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           if [ "$changed" != true ]; then
             echo "lock files already consistent"
