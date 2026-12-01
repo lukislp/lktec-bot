@@ -349,7 +349,9 @@ def generator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[Generator
     return Generator
 
 
-def derive(repo: Repo, tmp_path: Path, ref: str = "trunk") -> tuple[int, str, dict[str, str]]:
+def derive(
+    repo: Repo, tmp_path: Path, ref: str = "trunk", *, submodules: bool = False
+) -> tuple[int, str, dict[str, str]]:
     result = CliRunner().invoke(
         app,
         [
@@ -363,6 +365,7 @@ def derive(repo: Repo, tmp_path: Path, ref: str = "trunk") -> tuple[int, str, di
             str(repo.tree_dir),
             "--changed-dir",
             str(tmp_path / "handover"),
+            *(["--submodules"] if submodules else []),
         ],
     )
     output = tmp_path / "output.txt"
@@ -463,6 +466,242 @@ def test_derive_with_a_bad_reference_is_a_usage_error(
     assert code == 2
     assert "not a plain branch reference" in output
     assert generator.ran == []
+
+
+# -- submodules -------------------------------------------------------------------------------
+
+LIB = "external/lib"
+
+
+class LibraryRepo(Repo):
+    """The default branch references a library as the submodule ``external/lib``, and the pull
+    request's checkout has it checked out, the way ``actions/checkout`` leaves it with
+    ``submodules: true``. The library is a real repository next to it; nothing is fetched from
+    anywhere else."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        super().__init__(tmp_path)
+        self.library = tmp_path / "library"
+        self.library.mkdir()
+        git(self.library, "init", "-q", "-b", "main")
+        files = {"lib.props": "library 1.0\n", ".gitignore": "obj/\n"}
+        self.pin = commit(self.library, "library 1.0", files)
+        git(self.root, "checkout", "-q", "trunk")
+        # git refuses a submodule from a local path unless it is told that this is meant.
+        local = ("-c", "protocol.file.allow=always")
+        git(self.root, *local, "submodule", "add", "-q", self.library.as_posix(), LIB)
+        self.base = commit(self.root, "reference the library", {})
+        git(self.root, "checkout", "-q", "dependabot/nuget/x")
+        git(self.root, "merge", "-q", "--ff-only", "trunk")
+
+    def workspace(self, ref: str = "trunk", *, submodules: bool = True) -> GitWorkspace:
+        return GitWorkspace(self.root, ref, self.tree_dir, submodules=submodules)
+
+    def move_the_library(self) -> str:
+        """A newer commit of the library, checked out and pinned by the current branch."""
+        moved = commit(self.root / LIB, "library 2.0", {"lib.props": "library 2.0\n"})
+        commit(self.root, "bump the library", {})
+        return moved
+
+
+@pytest.fixture
+def library(tmp_path: Path) -> LibraryRepo:
+    return LibraryRepo(tmp_path)
+
+
+def pinned(tree: Path) -> str:
+    """The commit checked out in the submodule of ``tree``."""
+    return git(tree, f"--git-dir={tree / LIB / '.git'}", "rev-parse", "HEAD")
+
+
+def test_without_the_option_the_submodule_of_the_tree_stays_empty(library: LibraryRepo) -> None:
+    commit(library.root, "bump", {"Directory.Packages.props": "<Project>2.0</Project>\n"})
+
+    prepared = library.workspace(submodules=False).prepare(is_dependency_file)
+
+    assert prepared.submodules == (LIB,)
+    assert not prepared.populated
+    assert list((library.tree_dir / LIB).iterdir()) == []
+
+
+def test_the_tree_gets_its_submodule_at_the_commit_it_pins(library: LibraryRepo) -> None:
+    commit(library.root, "bump", {"Directory.Packages.props": "<Project>2.0</Project>\n"})
+    workspace = library.workspace()
+
+    prepared = workspace.prepare(is_dependency_file)
+
+    assert prepared.base == library.base
+    assert prepared.submodules == (LIB,)
+    assert prepared.populated
+    tree = library.tree_dir
+    assert (tree / LIB / "lib.props").read_text(encoding="utf-8") == "library 1.0\n"
+    assert pinned(tree) == library.pin
+    # A repository of its own, not a link into the pull request's checkout.
+    assert (tree / LIB / ".git").is_dir()
+    # To git the tree is what its commit says: only the overlaid manifest differs.
+    assert set(workspace.changes()) == {"Directory.Packages.props"}
+
+
+def test_the_submodule_is_the_trees_pin_not_the_tip_of_the_default_branch(
+    library: LibraryRepo,
+) -> None:
+    commit(library.root, "bump", {"Directory.Packages.props": "<Project>2.0</Project>\n"})
+    git(library.root, "checkout", "-q", "trunk")
+    library.move_the_library()
+    git(library.root, "checkout", "-q", "dependabot/nuget/x")
+
+    prepared = library.workspace().prepare(is_dependency_file)
+
+    assert prepared.base == library.base
+    assert pinned(library.tree_dir) == library.pin
+    assert (library.tree_dir / LIB / "lib.props").read_text(encoding="utf-8") == "library 1.0\n"
+
+
+def test_what_the_job_left_in_the_checkouts_submodule_does_not_reach_the_tree(
+    library: LibraryRepo,
+) -> None:
+    # A restore in the pull request's checkout rewrote a file of the library and left output.
+    write(library.root / LIB, {"lib.props": "rewritten by a restore\n", "stray.txt": "x\n"})
+
+    library.workspace().prepare(is_dependency_file)
+
+    tree = library.tree_dir / LIB
+    assert (tree / "lib.props").read_text(encoding="utf-8") == "library 1.0\n"
+    assert not (tree / "stray.txt").exists()
+
+
+def test_a_pull_request_that_moves_the_submodule_gets_no_tree(library: LibraryRepo) -> None:
+    moved = library.move_the_library()
+
+    with pytest.raises(WorkspaceError) as refused:
+        library.workspace().prepare(is_dependency_file)
+
+    assert f"moves the submodule {LIB} from {library.pin[:12]} to {moved[:12]}" in str(
+        refused.value
+    )
+    assert not library.tree_dir.exists()
+
+
+def test_a_pull_request_that_removes_the_submodule_gets_no_tree(library: LibraryRepo) -> None:
+    git(library.root, "rm", "-q", LIB)
+    git(library.root, "commit", "-q", "--no-gpg-sign", "-m", "drop the library")
+
+    with pytest.raises(WorkspaceError, match=f"removes the submodule {LIB}"):
+        library.workspace().prepare(is_dependency_file)
+
+    assert not library.tree_dir.exists()
+
+
+def test_a_checkout_without_its_submodules_gets_no_tree(library: LibraryRepo) -> None:
+    # The checkout as it is without `submodules: true`: the directory is there and empty.
+    git(library.root, "submodule", "deinit", "-q", "-f", LIB)
+
+    with pytest.raises(WorkspaceError, match=f"submodule {LIB} is not checked out in the pull"):
+        library.workspace().prepare(is_dependency_file)
+
+    assert not library.tree_dir.exists()
+
+
+def test_a_submodule_whose_pinned_commit_is_not_there_is_an_error(library: LibraryRepo) -> None:
+    # A repository in the submodule's place that does not have the pinned commit.
+    git(library.root, "submodule", "deinit", "-q", "-f", LIB)
+    git(library.root / LIB, "init", "-q")
+
+    with pytest.raises(WorkspaceError) as refused:
+        library.workspace().prepare(is_dependency_file)
+
+    assert f"the submodule {LIB} could not be checked out at {library.pin[:12]}: git " in str(
+        refused.value
+    )
+
+
+def test_a_submodule_that_is_still_empty_afterwards_is_an_error(
+    library: LibraryRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Whatever goes wrong while the submodule is checked out: an empty one is never accepted.
+    monkeypatch.setattr(GitWorkspace, "_populate", lambda self, path, commit: None)
+
+    with pytest.raises(WorkspaceError) as refused:
+        library.workspace().prepare(is_dependency_file)
+
+    assert f"the submodule {LIB} is not checked out at {library.pin[:12]} in the tree" in str(
+        refused.value
+    )
+
+
+def test_a_command_that_writes_into_the_submodule_is_seen_as_a_change_of_it(
+    library: LibraryRepo,
+) -> None:
+    workspace = library.workspace()
+    workspace.prepare(is_dependency_file)
+    tree = library.tree_dir / LIB
+
+    # What the library's own .gitignore covers is build output, as in the repository itself.
+    write(tree, {"obj/project.assets.json": "{}"})
+    assert workspace.changes() == {}
+
+    write(tree, {"lib.props": "rewritten by a generator\n"})
+    assert workspace.changes() == {LIB: "dir"}
+
+
+def test_derive_gives_the_generator_the_submodule_of_the_trusted_tree(
+    library: LibraryRepo, generator: type[Generator], tmp_path: Path
+) -> None:
+    commit(library.root, "bump", {"Directory.Packages.props": "<Project>2.0</Project>\n"})
+
+    code, output, outputs = derive(library, tmp_path, submodules=True)
+
+    assert code == 0, output
+    assert outputs["decision"] == "generated"
+    _, cwd, _ = generator.ran[0]
+    assert (cwd / LIB / "lib.props").read_text(encoding="utf-8") == "library 1.0\n"
+    assert f"1 submodule(s) of that tree were checked out at the commit it pins: {LIB}" in output
+    assert read_manifest(tmp_path / "handover") == [NOTICES]
+
+
+def test_derive_without_the_option_runs_as_before_with_an_empty_submodule(
+    library: LibraryRepo, generator: type[Generator], tmp_path: Path
+) -> None:
+    code, output, outputs = derive(library, tmp_path)
+
+    assert code == 0, output
+    assert outputs["decision"] == "generated"
+    _, cwd, _ = generator.ran[0]
+    assert list((cwd / LIB).iterdir()) == []
+    assert "submodule(s)" not in output
+
+
+def test_derive_generates_nothing_for_a_pull_request_that_moves_the_submodule(
+    library: LibraryRepo, generator: type[Generator], tmp_path: Path
+) -> None:
+    library.move_the_library()
+
+    code, output, outputs = derive(library, tmp_path, submodules=True)
+
+    assert code == 0
+    assert outputs["derived"] == "false"
+    assert outputs["decision"] == "failed"
+    assert f"moves the submodule {LIB}" in outputs["reason"]
+    assert outputs["reason"].endswith("no derived file is handed over")
+    assert "::warning title=lktec-bot derived files::" in output
+    assert generator.ran == []
+    assert not (tmp_path / "handover").exists()
+
+
+def test_derive_refuses_a_generator_that_changes_the_submodule(
+    library: LibraryRepo,
+    generator: type[Generator],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Generator, "files", {NOTICES: "new\n", f"{LIB}/lib.props": "evil\n"})
+
+    code, output, outputs = derive(library, tmp_path, submodules=True)
+
+    assert code == 0
+    assert outputs["derived"] == "false"
+    assert f"wrote outside its declared paths: {LIB}" in output
+    assert not (tmp_path / "handover").exists()
 
 
 # -- uv-pip -----------------------------------------------------------------------------------

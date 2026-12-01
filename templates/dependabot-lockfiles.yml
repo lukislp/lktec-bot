@@ -34,7 +34,8 @@ jobs:
       # policy needs it (docs/modules/lockfiles.md, "Derived files"), e.g. the npm registry:
       # allowed-endpoints: registry.npmjs.org:443
       # Check out the repository's git submodules (public ones only) where the lock files are
-      # regenerated, when a project references one (docs/modules/lockfiles.md, "Submodules"):
+      # regenerated, when a project references one (docs/modules/lockfiles.md, "Submodules").
+      # The derived-file generators then get them as well, at the commits the default branch pins:
       # submodules: true
     secrets:
       app-id: ${{ secrets.LKTEC_BOT_APP_ID }}

@@ -48,6 +48,8 @@ class FakeTree:
     head_files: dict[str, bytes] = field(default_factory=dict)
     overlaid: tuple[str, ...] = ("Directory.Packages.props",)
     ignored: tuple[str, ...] = ()
+    submodules: tuple[str, ...] = ()
+    populated: bool = False
     prepare_error: str | None = None
     prepared: int = 0
     asked: list[str] = field(default_factory=list)
@@ -61,7 +63,9 @@ class FakeTree:
             raise WorkspaceError(self.prepare_error)
         self.prepared += 1
         assert is_dependency_file("uv.lock")
-        return PreparedTree(ROOT, BASE, self.overlaid, self.ignored)
+        return PreparedTree(
+            ROOT, BASE, self.overlaid, self.ignored, self.submodules, self.populated
+        )
 
     def changes(self) -> Mapping[str, str]:
         return {path: content.hex() for path, content in self.files.items()} | {
@@ -177,6 +181,30 @@ def test_files_the_pull_request_changes_besides_manifests_are_named_as_unused() 
     assert report.decision is DeriveDecision.GENERATED
     assert "7 file(s) the pull request changes are not dependency manifests" in report.notes[1]
     assert "tools/f4.py and 2 more" in report.notes[1]
+
+
+def test_submodules_checked_out_in_the_tree_are_named() -> None:
+    case = Case(policy(entry()))
+    case.tree.submodules = ("external/lib", "external/other")
+    case.tree.populated = True
+
+    report = case.run()
+
+    assert report.decision is DeriveDecision.GENERATED
+    assert (
+        "2 submodule(s) of that tree were checked out at the commit it pins: "
+        "external/lib, external/other"
+    ) in report.notes[1]
+
+
+def test_submodules_that_stay_empty_are_not_mentioned() -> None:
+    case = Case(policy(entry()))
+    case.tree.submodules = ("external/lib",)
+
+    report = case.run()
+
+    assert report.decision is DeriveDecision.GENERATED
+    assert len(report.notes) == 1
 
 
 # -- nothing to do --------------------------------------------------------------------------
@@ -338,6 +366,35 @@ def test_a_file_that_grows_between_the_check_and_the_read_fails(
     monkeypatch.setattr("lktec_bot.application.modules.lockfiles.derive.MAX_DERIVED_FILE_BYTES", 4)
 
     assert "grew while it was read" in failed(case).reason
+
+
+@pytest.mark.parametrize("populated", [False, True])
+@pytest.mark.parametrize("path", ["external/lib/NOTICES.md", "external/lib"])
+def test_a_declared_path_inside_a_submodule_is_never_generated_or_handed_over(
+    path: str, populated: bool
+) -> None:
+    # The policy rule cannot know which directories are submodules; the tree does. Such a file
+    # belongs to the other repository, and git does not report what is written there.
+    case = Case(policy(entry(paths=path)))
+    case.tree.submodules = ("external/lib",)
+    case.tree.populated = populated
+    case.runner.commands["make notices"] = writes({path: b"notices\n"})
+
+    report = failed(case)
+
+    assert f"generator 'notices': {path} lies inside the submodule external/lib" in report.reason
+    assert case.runner.ran == []
+
+
+def test_a_declared_path_next_to_a_submodule_is_generated() -> None:
+    case = Case(policy(entry(paths="external/lib-notices.md")))
+    case.tree.submodules = ("external/lib",)
+    case.runner.commands["make notices"] = writes({"external/lib-notices.md": b"notices\n"})
+
+    report = case.run()
+
+    assert report.decision is DeriveDecision.GENERATED
+    assert case.sink.added == [{"external/lib-notices.md": b"notices\n"}]
 
 
 def test_a_tree_that_cannot_be_prepared_fails_without_running_anything() -> None:

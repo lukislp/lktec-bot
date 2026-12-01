@@ -202,10 +202,36 @@ head in the `regenerate` job also fetches the submodules that head pins (`submod
   files of the calling repository are restored in the first place (`git ls-files` does not
   descend into a submodule). The lock file of a library is refreshed in the library's own
   repository.
-- **Derived files do not see submodules.** The generators of [derived files](#derived-files)
-  run in a separate tree of the default branch's history, in which submodule directories are
-  empty. A generator that restores a project referencing a submodule fails there; the lock
-  files are committed either way and the job summary names the failure.
+- **Derived files see the submodules the default branch pins.** The generators of
+  [derived files](#derived-files) run in a separate tree of the default branch's history. git
+  leaves the submodule directories of such a tree empty, and a generator that restores a
+  project referencing a submodule then writes a file without that project (studylife's
+  third-party notices lost the library and its packages this way, and its own check failed on
+  every Dependabot pull request). With `submodules: true` the bot is told so
+  (`lktec-bot lockfiles derive --submodules`) and gives that tree its submodules:
+  - **Which commit.** The one the tree itself pins, nothing else. The tree is the merge base,
+    a commit of the default branch's history, so this is the default branch's choice, like the
+    generator scripts. The pull request's `.gitmodules` and its pin are not used for it.
+  - **Where the files come from.** From the copy the checkout above already fetched: the
+    submodule's repository is copied locally into the tree and the pinned commit is checked out
+    there. Nothing is fetched a second time, so there is no token, no credential in any
+    configuration and no new endpoint. Submodules of a submodule stay empty, as in the checkout.
+  - **A pull request that moves a submodule gets no derived files.** For a Dependabot
+    `gitsubmodule` update (or a pull request that removes the submodule) the files would be
+    generated against the old commit and would not describe the pull request. The step reports
+    `failed: the pull request moves the submodule <path> from <old> to <new> ...` in the job
+    summary and as a warning, hands over no derived file, and the lock files are committed as
+    always. If the update changes what the generator reports, the repository's own check goes
+    red and a person regenerates the file; if it does not, the check stays green.
+  - **Never an empty submodule.** If a submodule is not checked out in the pull request's
+    checkout, the pinned commit is not in its copy, or the directory in the tree is not at the
+    pinned commit afterwards, no generator runs and the step reports why (`failed`). A file
+    generated without the submodule is not handed over.
+  - **Nothing inside a submodule is handed over.** A path under `derived[].paths` that lies
+    inside a submodule of the tree is refused before any generator runs, with or without the
+    input. A generator that changes a submodule (a tracked file, a file the submodule's own
+    `.gitignore` does not cover, or its commit) has "written outside its declared paths", like
+    for any other file of the tree, and nothing is handed over.
 
 ## Derived files
 
@@ -237,7 +263,7 @@ modules:
 | ----------------- | ---------------------------------------------------------------------------------------------------- |
 | `name`            | Required. At most 60 characters, letters, digits, space, `.`, `_`, `-`; unique (case-insensitive). What the job summary calls the generator. |
 | `run`             | Required, not blank, at most 2000 characters, no control characters except a line break and a tab. Run as `bash -euo pipefail -c <run>`. |
-| `paths`           | Required, 1 to 8 files, each named **exactly**: a plain relative path (no leading `/`, no drive letter, no `..`, `.` or empty segment, no backslash) of letters, digits and `. _ / @ + - space`, no pattern characters (`* ? [ ] { }`), nothing under `.github/` (case-insensitive: the workflows, the policy file `.github/lktec-bot.yml`, Dependabot's configuration), not `.git/`, not a lock file name (lock files have their own rule). A path belongs to one generator only. |
+| `paths`           | Required, 1 to 8 files, each named **exactly**: a plain relative path (no leading `/`, no drive letter, no `..`, `.` or empty segment, no backslash) of letters, digits and `. _ / @ + - space`, no pattern characters (`* ? [ ] { }`), nothing under `.github/` (case-insensitive: the workflows, the policy file `.github/lktec-bot.yml`, Dependabot's configuration), not `.git/`, not a lock file name (lock files have their own rule). A path belongs to one generator only. A path inside a git submodule is refused when the generators run (the policy rule does not know the repository's submodules): such a file belongs to the other repository. |
 | `timeout-minutes` | Optional, 1 to 10, default 5. All generators together at most 15.                                    |
 
 At most 4 generators. A derived file may be at most 2 MiB. Every rule is checked when the policy
@@ -266,7 +292,10 @@ files were refreshed, through `lktec-bot lockfiles derive`:
    including the lock files refreshed in this job. Every other file the pull request changes is
    left at the merge base and named in the job summary. So the generator **scripts** (and
    everything else) are the default branch's, and only the dependency graph is the pull
-   request's, which is the point.
+   request's, which is the point. Submodule directories of that tree are empty unless the
+   caller sets the workflow input `submodules`; then each is checked out at the commit the tree
+   pins, and a pull request that moves a submodule gets no derived files (see
+   [Submodules](#submodules)).
 3. Each generator runs with that tree as working directory, without standard input, with the
    job's environment minus `GITHUB_TOKEN`, `GH_TOKEN`, the Actions runtime and OIDC request
    tokens (`ACTIONS_RUNTIME_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_*`), `LKTEC_BOT_*` and the
@@ -314,7 +343,9 @@ file mode, so an existing file keeps its mode and a new one is a plain non-execu
 - **The tree is prepared on a runner that has already run the pull request's code.** The
   merge-base tree and the default-branch policy are read from the job's own git checkout, which
   that code could have tampered with. This is why nothing in the `regenerate` job is trusted:
-  the commit job re-reads the policy through the API and admits paths on its own.
+  the commit job re-reads the policy through the API and admits paths on its own. The same
+  holds for the submodules of the tree (input `submodules`): they are copied from the
+  submodule clones of that checkout.
 - **Egress.** The `regenerate` job may reach the package registries on its list (and the
   caller's `allowed-endpoints`). Code running there can send what the job can read (the
   repository's contents, which for a private repository are not public) to those hosts; it has
@@ -352,7 +383,9 @@ the NuGet cache and rewrites `THIRD-PARTY-NOTICES.md`. Its caller already sets
 
 On the next Dependabot bump the `regenerate` job refreshes `packages.lock.json`, prepares the
 merge-base tree with the pull request's `*.csproj`, `Directory.Packages.props` and the refreshed
-lock files, runs the script there (its `obj/` output is ignored by `.gitignore`) and hands over
+lock files (and, because the caller sets `submodules: true`, with the library in
+`external/push-relay` at the commit the default branch pins, which the server references),
+runs the script there (its `obj/` output is ignored by `.gitignore`) and hands over
 `THIRD-PARTY-NOTICES.md` when it differs from the pull request head. The `commit` job admits it
 because the default branch's policy lists it and commits it together with the lock files:
 `chore(deps): refresh lockfiles after Dependabot bump`. That commit triggers the workflow again;
@@ -541,7 +574,8 @@ change it only in a fork).
    `pull_request_target`, because the App secrets are Actions secrets.
    A derived-file generator that needs a host outside the fixed list goes into
    `allowed-endpoints`. A repository whose locked projects reference a public git submodule
-   sets `submodules: true` ([Submodules](#submodules)).
+   sets `submodules: true` ([Submodules](#submodules)); the derived-file generators then see
+   the submodules too.
 4. **Order of the two caller workflows.** Merge the policy first, then in one pull request
    add the new `dependabot-lockfiles.yml` and remove the old caller of `ci-workflows`, so two
    workflows never push to the same branch. The `dependabot-auto-merge.yml` caller (automerge

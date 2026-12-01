@@ -82,6 +82,24 @@ def test_a_submodule_never_reaches_the_handover() -> None:
     assert "--recurse-submodules" not in WORKFLOW.read_text(encoding="utf-8")
 
 
+def test_the_generators_tree_gets_submodules_only_when_the_caller_asked_for_them() -> None:
+    steps = _steps("regenerate")
+    derive = next(step for step in steps if step.get("id") == "derive")
+
+    # The same input that makes the checkout fetch them, and nothing a pull request can set.
+    assert derive["env"]["SUBMODULES"] == "${{ inputs.submodules }}"
+    assert 'if [ "$SUBMODULES" = true ]; then\n  extra=(--submodules)\nfi' in derive["run"]
+    assert derive["run"].count("--submodules") == 1
+    assert derive["run"].rstrip().endswith('"${extra[@]}"')
+    # The tree's submodules are copied from the checkout: no step fetches one a second time,
+    # and no other step of any job is told about them.
+    assert WORKFLOW.read_text(encoding="utf-8").count("--submodules") == 1
+    for job in _jobs():
+        for step in _steps(job):
+            assert "git submodule" not in step.get("run", "")
+            assert step.get("id") == "derive" or "SUBMODULES" not in _text(step)
+
+
 def test_only_the_commit_job_references_a_secret() -> None:
     jobs = _jobs()
 

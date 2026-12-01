@@ -17,7 +17,8 @@ name: Lockfiles (reusable)
 #             (the App id and key are referenced by the commit job only). When the policy of the
 #             DEFAULT branch declares `derived` generators, it then runs them (lktec-bot lockfiles
 #             derive) in a tree of the default branch's history that carries only the pull
-#             request's dependency files, and recompiles the `uv pip compile` outputs the policy
+#             request's dependency files (and, with `submodules`, that tree's own submodules at
+#             the commits it pins), and recompiles the `uv pip compile` outputs the policy
 #             lists (lktec-bot lockfiles uv-pip). It uploads the lock files, derived files and
 #             compiled requirements files that changed, and nothing else, as an artifact: data,
 #             never code.
@@ -62,7 +63,9 @@ on:
           WITHOUT secrets, for a project that references one (a .NET ProjectReference into a
           submodule). Public submodules on the same GitHub host only: they are fetched with the
           job's read-only token, which reads the calling repository and nothing private elsewhere.
-          Nothing inside a submodule is ever handed over or committed.
+          The tree the derived-file generators run in then gets its submodules as well, at the
+          commits the default branch pins. Nothing inside a submodule is ever handed over or
+          committed.
         type: boolean
         default: false
       bot-repository:
@@ -414,11 +417,22 @@ jobs:
           TRUSTED_REF: origin/${{ github.event.repository.default_branch }}
           HANDOVER: ${{ runner.temp }}/handover
           TREE: ${{ runner.temp }}/derived-tree
+          SUBMODULES: ${{ inputs.submodules }}
         run: |
+          # With the input `submodules` the tree gets its own submodules too, each at the commit
+          # that tree pins (the default branch's choice, not the pull request's), copied from the
+          # checkout above: nothing is fetched and no token is involved. Without them a
+          # generator that restores a project referencing a submodule writes a file that lacks
+          # that project. Nothing inside a submodule is handed over.
+          extra=()
+          if [ "$SUBMODULES" = true ]; then
+            extra=(--submodules)
+          fi
           lktec-bot lockfiles derive \
             --trusted-ref "$TRUSTED_REF" \
             --tree-dir "$TREE" \
-            --changed-dir "$HANDOVER"
+            --changed-dir "$HANDOVER" \
+            "${extra[@]}"
       - id: handover
         name: Anything to hand over
         env:

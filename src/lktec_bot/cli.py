@@ -580,6 +580,15 @@ def lockfiles_derive(
             file_okay=False,
         ),
     ] = Path("."),
+    submodules: Annotated[
+        bool,
+        typer.Option(
+            "--submodules",
+            help="The checkout has its git submodules: give the tree the generators run in "
+            "its own, each at the commit that tree pins, copied from the checkout (nothing is "
+            "fetched). No derived file is generated for a pull request that moves a submodule.",
+        ),
+    ] = False,
 ) -> None:
     """Generate the derived files the policy declares and add them to the handover.
 
@@ -591,7 +600,7 @@ def lockfiles_derive(
     error.
     """
     try:
-        tree = GitWorkspace(workspace, trusted_ref, tree_dir)
+        tree = GitWorkspace(workspace, trusted_ref, tree_dir, submodules=submodules)
     except WorkspaceError as exc:
         say(f"--trusted-ref: {exc}", err=True)
         raise typer.Exit(code=EXIT_USAGE) from None
