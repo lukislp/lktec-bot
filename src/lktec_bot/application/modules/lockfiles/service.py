@@ -9,7 +9,11 @@ command runs in a second job, with the App credentials, and treats what it is ha
 untrusted data: only plain relative paths, files that really lie inside the directory it was
 given, and only paths :func:`~lktec_bot.application.modules.lockfiles.allowlist.admit` lets
 through (a known lock file name, or a path the default branch's policy lists under
-``derived`` or as a ``uv-pip-compile`` output). Nothing handed over is ever executed. What
+``derived`` or as a ``uv-pip-compile`` output), and only where
+:func:`~lktec_bot.application.modules.lockfiles.allowlist.head_problem` finds nothing wrong in
+the tree of the pull request head, read through the API (a regular file of the repository
+itself, not inside a submodule; only a derived file may be new). One refused path refuses the
+whole handover. Nothing handed over is ever executed. What
 changed is decided here, by comparing every file with the pull request head's own copy read
 through the API, not by trusting a list from the first job. The commit itself is the
 ``commit`` verb, signed by GitHub.
@@ -27,7 +31,7 @@ from lktec_bot.application.modules._handover import local_file as local_file
 from lktec_bot.application.modules._handover import read_manifest as read_handover_manifest
 from lktec_bot.application.modules.automerge.classify import DEPENDABOT_LOGIN
 from lktec_bot.application.modules.lockfiles import allowlist
-from lktec_bot.application.modules.lockfiles.allowlist import Kind, admit
+from lktec_bot.application.modules.lockfiles.allowlist import Kind, admit, head_problem
 from lktec_bot.application.modules.lockfiles.options import LockfilesOptions
 from lktec_bot.domain.permissions import Target, Verb
 from lktec_bot.domain.policy import Policy
@@ -184,12 +188,38 @@ class Lockfiles:
                 options, pull_request, refused="refusing the handover: " + "; ".join(problems)
             )
         kinds = {a.path: a.kind for a in admissions if a.kind is not None and not a.left_out}
+        # Where each path lies in the head commit's tree, from GitHub, not from the handover:
+        # a regular file of the repository itself, never inside a submodule or below a link,
+        # and an existing one unless the policy declares it as a derived file.
+        refused = self._head_problems(api, pull_request.head_sha, kinds)
+        if refused is not None:
+            return _Assessment(options, pull_request, refused=refused)
         heads = {
             path: api.get_file_content(self._owner, self._repo, path, ref=pull_request.head_sha)
             for path in kinds
         }
         ignored = tuple(a.path for a in admissions if a.left_out)
         return _Assessment(options, pull_request, heads=heads, kinds=kinds, ignored=ignored)
+
+    def _head_problems(self, api: GitHubApi, head_sha: str, kinds: dict[str, Kind]) -> str | None:
+        """Why the handover is refused at the pull request head, or ``None``."""
+        if not kinds:
+            return None
+        tree = api.get_tree(self._owner, self._repo, head_sha)
+        if tree.truncated:
+            return (
+                "refusing the handover: GitHub listed the tree of the pull request head only in "
+                "part, so the bot cannot tell where the handed-over files lie"
+            )
+        modes = {entry.path: entry.mode for entry in tree.entries}
+        problems = [
+            f"{path!r}: {problem}"
+            for path, kind in kinds.items()
+            if (problem := head_problem(path, kind, modes)) is not None
+        ]
+        if problems:
+            return "refusing the handover: " + "; ".join(problems)
+        return None
 
     def _skip_reason(self, pull_request: PullRequest, head_sha: str | None) -> str | None:
         if not pull_request.open:

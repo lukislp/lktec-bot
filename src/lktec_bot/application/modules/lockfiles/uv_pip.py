@@ -22,6 +22,8 @@ nor the App key and never talks to GitHub. Who controls what:
   admits the path only because the default branch's policy lists it.
 
 A file whose header is missing or not accepted is skipped with the reason; the others still run.
+So is an output that lies inside a git submodule of the pull request head, before anything is
+read or run: the checkout may hold that submodule's files, which belong to another repository.
 Nothing here is a security boundary on its own, the commit job is.
 """
 
@@ -41,6 +43,7 @@ from lktec_bot.application.modules.lockfiles.compile_command import (
 )
 from lktec_bot.application.modules.lockfiles.derive import generator_environment
 from lktec_bot.application.modules.lockfiles.options import LockfilesOptions, UvPipCompileFile
+from lktec_bot.domain.paths import within
 from lktec_bot.domain.policy import POLICY_PATH, PolicyError
 from lktec_bot.ports.workspace import (
     Checkout,
@@ -125,7 +128,18 @@ class UvPip:
             if isinstance(options, UvPipReport):
                 return options
             progress = _Progress()
+            submodules = self._checkout.head_submodules()
             for entry in options.uv_pip_compile:
+                inside = next((s for s in submodules if within(entry.output, s)), None)
+                if inside is not None:
+                    # Before anything is read or run: the checkout has the submodule's files
+                    # there, which belong to another repository. The commit job refuses such a
+                    # path as well.
+                    progress.skipped.append(
+                        f"{entry.output}: lies inside the submodule {inside}; a compiled file "
+                        "is a file of the repository itself"
+                    )
+                    continue
                 self._compile(entry, progress)
             if progress.changed:
                 self._sink.add(progress.changed)

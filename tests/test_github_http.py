@@ -19,6 +19,8 @@ from lktec_bot.ports.github_api import (
     PullRequest,
     RateLimit,
     Review,
+    Tree,
+    TreeEntry,
 )
 
 BASE = "https://api.github.test"
@@ -82,6 +84,67 @@ def test_get_file_content_rejects_directories(
 
     with pytest.raises(GitHubHttpError, match="not a file"):
         api.get_file_content("acme", "widgets", ".github")
+
+
+TREE = "/repos/acme/widgets/git/trees/" + "a" * 40
+
+
+@respx.mock(base_url=BASE)
+def test_get_tree_lists_every_entry_recursively(
+    api: HttpGitHubApi, respx_mock: respx.MockRouter
+) -> None:
+    route = respx_mock.get(TREE).respond(
+        200,
+        json={
+            "sha": "t" * 40,
+            "tree": [
+                {"path": "uv.lock", "mode": "100644", "type": "blob", "sha": "1" * 40},
+                {"path": "external/lib", "mode": "160000", "type": "commit", "sha": "2" * 40},
+                {"path": "src", "mode": "040000", "type": "tree", "sha": "3" * 40},
+            ],
+            "truncated": False,
+        },
+    )
+
+    tree = api.get_tree("acme", "widgets", "a" * 40)
+
+    assert route.calls[0].request.url.params["recursive"] == "1"
+    assert tree == Tree(
+        (
+            TreeEntry("uv.lock", "100644", "blob"),
+            TreeEntry("external/lib", "160000", "commit"),
+            TreeEntry("src", "040000", "tree"),
+        ),
+        truncated=False,
+    )
+
+
+@respx.mock(base_url=BASE)
+def test_get_tree_reports_a_truncated_listing(
+    api: HttpGitHubApi, respx_mock: respx.MockRouter
+) -> None:
+    respx_mock.get(TREE).respond(200, json={"tree": [], "truncated": True})
+
+    assert api.get_tree("acme", "widgets", "a" * 40).truncated
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "not a list of entries"),
+        ({"tree": "x"}, "not a list of entries"),
+        ({"tree": ["uv.lock"]}, "without path, mode or type"),
+        ({"tree": [{"path": "uv.lock", "mode": 100644, "type": "blob"}]}, "without path"),
+    ],
+)
+@respx.mock(base_url=BASE)
+def test_get_tree_refuses_an_answer_of_another_shape(
+    api: HttpGitHubApi, respx_mock: respx.MockRouter, payload: object, message: str
+) -> None:
+    respx_mock.get(TREE).respond(200, json=payload)
+
+    with pytest.raises(GitHubHttpError, match=message):
+        api.get_tree("acme", "widgets", "a" * 40)
 
 
 # -- retries --------------------------------------------------------------------------------

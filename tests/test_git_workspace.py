@@ -514,6 +514,13 @@ def pinned(tree: Path) -> str:
     return git(tree, f"--git-dir={tree / LIB / '.git'}", "rev-parse", "HEAD")
 
 
+def test_the_submodules_of_the_pull_request_head_are_listed(library: LibraryRepo) -> None:
+    # What ``lockfiles uv-pip`` checks an output against; no tree directory is needed.
+    workspace = GitWorkspace(library.root, "trunk")
+
+    assert workspace.head_submodules() == (LIB,)
+
+
 def test_without_the_option_the_submodule_of_the_tree_stays_empty(library: LibraryRepo) -> None:
     commit(library.root, "bump", {"Directory.Packages.props": "<Project>2.0</Project>\n"})
 

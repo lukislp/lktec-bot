@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -27,11 +27,33 @@ from lktec_bot.ports.github_api import (
     Release,
     Review,
     ReviewEvent,
+    Tree,
+    TreeEntry,
 )
 from lktec_bot.ports.token_provider import TokenError
 
 BOT = "fake-app[bot]"
 BOT_SLUG = "fake-app"
+
+
+def tree_of(files: Iterable[str], **special: str) -> Tree:
+    """A recursive tree as GitHub lists it: every path in ``files`` a regular file (mode
+    100644), every parent directory a tree, and each path in ``special`` with the mode given
+    (``"120000"`` a symbolic link, ``"160000"`` a submodule, ``"100755"`` an executable)."""
+    files = list(files)
+    modes: dict[str, str] = {}
+    for path in [*files, *special]:
+        segments = path.split("/")
+        for depth in range(1, len(segments)):
+            modes.setdefault("/".join(segments[:depth]), "040000")
+    modes.update(dict.fromkeys(files, "100644"))
+    modes.update(special)
+    kinds = {"040000": "tree", "160000": "commit"}
+    return Tree(
+        tuple(
+            TreeEntry(path, mode, kinds.get(mode, "blob")) for path, mode in sorted(modes.items())
+        )
+    )
 
 
 @dataclass
@@ -129,6 +151,9 @@ class FakeRepository:
     # File text at a given ref: ``(ref, path) -> text``; what ``get_file_content`` answers with
     # a ``ref`` (without one it serves the factory's ``files``).
     ref_files: dict[tuple[str, str], str] = field(default_factory=dict)
+    # The tree ``get_tree`` answers for a commit. Without an entry here it is built from
+    # ``ref_files`` of that commit: each file a regular file, its parents directories.
+    trees: dict[str, Tree] = field(default_factory=dict)
     # Branch name -> head commit id; what ``get_branch_head`` answers.
     branches: dict[str, str] = field(default_factory=dict)
     # Every commit made: (branch, headline, body, expected_head_oid, additions, deletions).
@@ -183,6 +208,12 @@ class FakeGitHubApi:
         if ref is not None:
             return self.state.ref_files.get((ref, path))
         return self.files.get(path)
+
+    def get_tree(self, owner: str, repo: str, sha: str) -> Tree:
+        self.calls.append(("get_tree", (owner, repo, sha)))
+        if sha in self.state.trees:
+            return self.state.trees[sha]
+        return tree_of(path for ref, path in self.state.ref_files if ref == sha)
 
     def get_pull_request(self, owner: str, repo: str, number: int) -> PullRequest:
         self.calls.append(("get_pull_request", (owner, repo, number)))

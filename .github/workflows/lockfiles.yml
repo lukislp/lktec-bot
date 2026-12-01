@@ -25,8 +25,10 @@ name: Lockfiles (reusable)
 # commit:     holds the secrets, never checks out the pull request and executes nothing it was
 #             handed. It downloads the artifact, treats it as untrusted (known lock file names, or
 #             paths the default branch's policy lists under derived[].paths or as a
-#             uv-pip-compile output; nothing else),
-#             compares every file with the pull request head and commits the ones that differ
+#             uv-pip-compile output; nothing else), checks every path against the tree of the
+#             pull request head read through the API (a regular file of the repository
+#             itself, never inside a submodule; only a derived file may be new), compares
+#             every file with the pull request head and commits the ones that differ
 #             with the commit verb: a GraphQL createCommitOnBranch commit onto exactly the head it
 #             validated, signed by GitHub, with contents:write only.
 on:
