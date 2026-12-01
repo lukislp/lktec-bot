@@ -27,12 +27,18 @@ class PreparedTree:
     ``root`` is a checkout of ``base``, a commit of the trusted branch's history, with the
     dependency files in ``overlaid`` replaced by the pull request's version. ``ignored`` lists
     the other files the pull request changes; they stay as they are at ``base``.
+
+    ``submodules`` are the directories that are git submodules in ``base``. They are empty
+    unless ``populated`` says that each was checked out at the commit ``base`` pins. Nothing
+    below one is a file of the repository, so nothing below one is ever a derived file.
     """
 
     root: Path
     base: str
     overlaid: tuple[str, ...] = ()
     ignored: tuple[str, ...] = ()
+    submodules: tuple[str, ...] = ()
+    populated: bool = False
 
 
 @dataclass(frozen=True, slots=True)

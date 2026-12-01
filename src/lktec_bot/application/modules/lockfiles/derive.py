@@ -14,7 +14,9 @@ Who controls what:
 - The **tree** they run in is a commit of the default branch's history (the merge base of the
   pull request), in which only the dependency manifests and lock files are replaced by the pull
   request's version. A pull request can therefore not change a script a generator runs; what it
-  can change is the dependency graph, which is the point.
+  can change is the dependency graph, which is the point. When the workflow checks out
+  submodules, the tree gets its own at the commits it pins, which is the default branch's
+  choice; for a pull request that moves one, nothing is generated.
 - The **result** is data: files copied into the handover directory, and only the paths the
   generator declared. A generator that fails, runs out of time, changes anything else in the
   tree or produces something that is not a regular file of acceptable size makes the whole
@@ -35,6 +37,7 @@ from lktec_bot.application.modules import validate_policy
 from lktec_bot.application.modules.lockfiles.allowlist import MAX_DERIVED_FILE_BYTES, Kind, admit
 from lktec_bot.application.modules.lockfiles.ecosystems import is_dependency_file
 from lktec_bot.application.modules.lockfiles.options import DerivedGenerator, LockfilesOptions
+from lktec_bot.domain.paths import within
 from lktec_bot.domain.policy import POLICY_PATH, PolicyError
 from lktec_bot.ports.workspace import (
     CommandRunner,
@@ -192,6 +195,16 @@ class Derive:
     def _generate(self, options: LockfilesOptions, prepared: PreparedTree) -> dict[str, bytes]:
         """Run every generator; the content of every declared path, or :class:`_Failure`."""
         produced: dict[str, bytes] = {}
+        # Before anything runs: a file inside a submodule belongs to another repository. git
+        # does not report what is written there, so the rule about other files could not see it.
+        for generator in options.derived:
+            for path in generator.paths:
+                for submodule in prepared.submodules:
+                    if within(path, submodule):
+                        raise _Failure(
+                            f"generator {generator.name!r}: {path} lies inside the submodule "
+                            f"{submodule}; a derived file is a file of the repository itself"
+                        )
         for generator in options.derived:
             before = self._tree.changes()
             result = self._runner.run(
@@ -247,6 +260,11 @@ def _notes(prepared: PreparedTree) -> tuple[str, ...]:
         f"generators ran in the tree of {prepared.base[:12]} (default branch history) with "
         f"{len(prepared.overlaid)} dependency file(s) of the pull request"
     ]
+    if prepared.populated and prepared.submodules:
+        notes.append(
+            f"{len(prepared.submodules)} submodule(s) of that tree were checked out at the "
+            f"commit it pins: {_listed(list(prepared.submodules))}"
+        )
     if prepared.ignored:
         notes.append(
             f"{len(prepared.ignored)} file(s) the pull request changes are not dependency "
