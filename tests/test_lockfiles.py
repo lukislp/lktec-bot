@@ -28,7 +28,7 @@ from lktec_bot.application.modules.lockfiles.service import (
 from lktec_bot.application.verbs import handlers
 from lktec_bot.domain.policy import POLICY_PATH
 from lktec_bot.ports.github_api import PullRequest
-from tests.fakes import FakeApiFactory, FakeRepository, FakeTokenProvider
+from tests.fakes import FakeApiFactory, FakeRepository, FakeTokenProvider, tree_of
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 BRANCH = "dependabot/uv/ruff-0.13.1"
@@ -262,14 +262,93 @@ def test_only_the_files_that_differ_are_committed(tmp_path: Path) -> None:
     assert list(setup.state.commits[0][4]) == ["sub/packages.lock.json"]
 
 
-def test_a_lockfile_the_head_does_not_have_yet_counts_as_changed(tmp_path: Path) -> None:
+def test_an_existing_lockfile_is_admitted_after_the_head_tree_was_read(tmp_path: Path) -> None:
     setup = Setup()
-    changed = handover(tmp_path, {"new/uv.lock": b"x"})
+    setup.state.ref_files[(HEAD, "src/App/packages.lock.json")] = "{}\n"
+    changed = handover(tmp_path, {"src/App/packages.lock.json": b"{1}\n"})
 
-    outcome = setup.lockfiles.commit(7, changed)
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
 
     assert outcome.decision is Decision.COMMITTED
-    assert list(setup.state.commits[0][4]) == ["new/uv.lock"]
+    assert ("get_tree", ("acme", "widgets", HEAD)) in _calls(setup)
+
+
+@pytest.mark.parametrize("path", ["new/uv.lock", "deep/new/dir/packages.lock.json"])
+def test_a_lockfile_the_head_does_not_have_refuses_the_whole_handover(
+    tmp_path: Path, path: str
+) -> None:
+    setup = Setup()
+    changed = handover(tmp_path, {"uv.lock": b"new lock\n", path: b"x"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.ERROR
+    assert outcome.exit_code == 1
+    assert outcome.reason.startswith(f"refusing the handover: {path!r}: no such file at the pull")
+    assert "commit a new lock file by hand" in outcome.reason
+    assert setup.state.commits == []
+    assert {"contents": "write"} not in setup.permissions()
+
+
+@pytest.mark.parametrize(
+    ("special", "path", "reason"),
+    [
+        ({"vendor/lib": "160000"}, "vendor/lib/uv.lock", "inside the submodule vendor/lib"),
+        ({"vendor/lib": "160000"}, "vendor/lib/a/packages.lock.json", "inside the submodule"),
+        ({"uv.lock": "160000"}, "uv.lock", "is a submodule at the pull request head"),
+        ({"uv.lock": "120000"}, "uv.lock", "is a symbolic link at the pull request head"),
+        ({"linked": "120000"}, "linked/uv.lock", "below linked, a symbolic link"),
+        ({"README.md": "100644"}, "README.md/uv.lock", "below README.md, which is not a dir"),
+        ({"uv.lock": "040000"}, "uv.lock", "is not a regular file"),
+    ],
+)
+def test_a_lockfile_that_is_not_a_regular_file_of_the_repository_is_refused(
+    tmp_path: Path, special: dict[str, str], path: str, reason: str
+) -> None:
+    setup = Setup()
+    setup.state.trees[HEAD] = tree_of([], **special)
+    changed = handover(tmp_path, {path: b"x"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.ERROR
+    assert reason in outcome.reason
+    assert setup.state.commits == []
+    assert {"contents": "write"} not in setup.permissions()
+    # The head's copy of a refused file is never read.
+    assert not any(call[0] == "get_file_content" and call[1][3] == HEAD for call in _calls(setup))
+
+
+def test_an_executable_lockfile_is_a_regular_file(tmp_path: Path) -> None:
+    setup = Setup()
+    setup.state.trees[HEAD] = tree_of([], **{"uv.lock": "100755"})
+    changed = handover(tmp_path, {"uv.lock": b"new lock\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.COMMITTED
+
+
+def test_a_head_tree_listed_only_in_part_refuses_the_handover(tmp_path: Path) -> None:
+    setup = Setup()
+    setup.state.trees[HEAD] = replace(tree_of(["uv.lock"]), truncated=True)
+    changed = handover(tmp_path, {"uv.lock": b"new lock\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.ERROR
+    assert "listed the tree of the pull request head only in part" in outcome.reason
+    assert setup.state.commits == []
+
+
+def test_lockfiles_the_options_leave_out_need_no_head_tree(tmp_path: Path) -> None:
+    setup = Setup(policy_text=policy("ecosystems: [dotnet]"))
+    changed = handover(tmp_path, {"uv.lock": b"new lock\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.UNCHANGED
+    assert not any(call[0] == "get_tree" for call in _calls(setup))
 
 
 def test_a_list_from_the_first_job_cannot_add_a_file_it_did_not_hand_over(tmp_path: Path) -> None:
@@ -354,6 +433,7 @@ def test_the_ecosystems_option_leaves_other_lockfiles_out(tmp_path: Path) -> Non
 
 def test_the_paths_option_restricts_to_files_and_directories(tmp_path: Path) -> None:
     setup = Setup(policy_text=policy("paths: [services]"))
+    setup.state.ref_files[(HEAD, "services/api/uv.lock")] = "a0\n"
     changed = handover(
         tmp_path,
         {"uv.lock": b"new\n", "services/api/uv.lock": b"a\n", "servicesx/uv.lock": b"b\n"},
@@ -451,3 +531,7 @@ def test_the_markdown_summary_escapes_the_reason() -> None:
     assert text.startswith("**COMMITTED** `lockfiles commit` #7 on `acme/widgets`: a\\_b")
     assert "<https://x.test/c>" in text
     assert "Warning: careful \\*now\\*" in text
+
+
+def _calls(setup: Setup) -> list[tuple[str, tuple[object, ...]]]:
+    return [call for api in setup.factory.created for call in api.calls]

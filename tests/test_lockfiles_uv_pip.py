@@ -26,7 +26,8 @@ from lktec_bot.application.modules.lockfiles.options import LockfilesOptions
 from lktec_bot.application.modules.lockfiles.service import Decision
 from lktec_bot.application.modules.lockfiles.uv_pip import UvPip, UvPipDecision, UvPipReport
 from lktec_bot.domain.policy import POLICY_PATH
-from lktec_bot.ports.workspace import CommandResult
+from lktec_bot.ports.workspace import CommandResult, WorkspaceError
+from tests.fakes import tree_of
 from tests.test_lockfiles import HEAD, Setup, handover
 
 INPUT = ".clusterfuzzlite/requirements.in"
@@ -289,6 +290,7 @@ ROOT = Path("/work/pr")
 class FakeCheckout:
     policy_text: str | None = POLICY
     files: dict[str, bytes] = field(default_factory=dict)
+    submodules: tuple[str, ...] = ()
 
     def trusted_file(self, path: str) -> str | None:
         assert path == POLICY_PATH
@@ -296,6 +298,9 @@ class FakeCheckout:
 
     def head(self, path: str) -> bytes | None:
         return self.files.get(path)
+
+    def head_submodules(self) -> tuple[str, ...]:
+        return self.submodules
 
 
 @dataclass
@@ -512,6 +517,42 @@ def test_one_refused_file_does_not_stop_the_others() -> None:
     assert any(second_out in note for note in report.notes)
 
 
+def test_an_output_inside_a_submodule_is_skipped_before_anything_runs() -> None:
+    sub_in, sub_out = "vendor/lib/requirements.in", "vendor/lib/requirements.txt"
+    text = POLICY + f"      - input: {sub_in}\n        output: {sub_out}\n"
+    case = Case(text)
+    case.checkout.submodules = ("docs", "vendor/lib")
+    # The submodule's working tree holds a file with a valid header; it must not matter.
+    case.checkout.files[sub_out] = header(
+        COMMAND.replace(INPUT, sub_in).replace(OUTPUT, sub_out)
+    ).encode()
+    case.checkout.files[sub_in] = b"x"
+
+    report = case.run()
+
+    # Only the output of the repository itself was compiled.
+    assert [argv[-1] for argv, *_ in case.runner.ran] == [OUTPUT]
+    assert report.files == (OUTPUT,)
+    assert any(
+        sub_out in note and "inside the submodule vendor/lib" in note for note in report.notes
+    )
+
+
+def test_a_submodule_list_that_cannot_be_read_hands_over_nothing() -> None:
+    case = Case()
+
+    def broken() -> tuple[str, ...]:
+        raise WorkspaceError("git ls-tree failed")
+
+    case.checkout.head_submodules = broken  # type: ignore[method-assign]
+
+    report = case.run()
+
+    assert report.decision is UvPipDecision.FAILED
+    assert case.runner.ran == []
+    assert case.sink.added == []
+
+
 def test_the_report_is_markdown_with_its_notes_escaped() -> None:
     report = UvPipReport(UvPipDecision.SKIPPED, "nothing", notes=("a <b> note",))
 
@@ -583,6 +624,33 @@ def test_a_requirements_file_that_is_not_configured_refuses_the_whole_handover(
 
     assert outcome.decision is Decision.ERROR
     assert "refusing the handover" in outcome.reason
+    assert setup.state.commits == []
+    assert {"contents": "write"} not in setup.permissions()
+
+
+def test_a_compiled_file_the_head_does_not_have_is_refused(tmp_path: Path) -> None:
+    setup = Setup(policy_text=POLICY)
+    changed = handover(tmp_path, {"uv.lock": b"new lock\n", OUTPUT: b"x\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.ERROR
+    assert f"{OUTPUT!r}: no such file at the pull request head" in outcome.reason
+    assert "commit a new compiled requirements file by hand" in outcome.reason
+    assert setup.state.commits == []
+
+
+def test_a_compiled_file_inside_a_submodule_of_the_head_is_refused(tmp_path: Path) -> None:
+    sub_out = "vendor/lib/requirements.txt"
+    text = POLICY.replace(OUTPUT, sub_out)
+    setup = Setup(policy_text=text)
+    setup.state.trees[HEAD] = tree_of(["uv.lock"], **{"vendor/lib": "160000"})
+    changed = handover(tmp_path, {sub_out: b"x\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.ERROR
+    assert f"{sub_out!r}: lies inside the submodule vendor/lib" in outcome.reason
     assert setup.state.commits == []
     assert {"contents": "write"} not in setup.permissions()
 

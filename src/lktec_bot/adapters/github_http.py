@@ -34,6 +34,8 @@ from lktec_bot.ports.github_api import (
     Release,
     Review,
     ReviewEvent,
+    Tree,
+    TreeEntry,
 )
 
 # GitHub's 422 for an update-branch call that has nothing to merge. Matched loosely on purpose:
@@ -174,6 +176,24 @@ class HttpGitHubApi:
         ):
             raise GitHubHttpError(f"{path} is not a file with base64 content")
         return base64.b64decode(payload["content"]).decode("utf-8")
+
+    def get_tree(self, owner: str, repo: str, sha: str) -> Tree:
+        payload = self._request(
+            "GET",
+            f"/repos/{owner}/{repo}/git/trees/{quote(sha, safe='')}",
+            params={"recursive": "1"},
+        ).json()
+        listed = payload.get("tree") if isinstance(payload, dict) else None
+        if not isinstance(listed, list):
+            raise GitHubHttpError(f"the tree of {sha} is not a list of entries")
+        entries: list[TreeEntry] = []
+        for entry in listed:
+            fields = entry if isinstance(entry, dict) else {}
+            path, mode, kind = fields.get("path"), fields.get("mode"), fields.get("type")
+            if not (isinstance(path, str) and isinstance(mode, str) and isinstance(kind, str)):
+                raise GitHubHttpError(f"the tree of {sha} has an entry without path, mode or type")
+            entries.append(TreeEntry(path, mode, kind))
+        return Tree(tuple(entries), truncated=payload.get("truncated") is True)
 
     def get_pull_request(self, owner: str, repo: str, number: int) -> PullRequest:
         payload = self._request("GET", f"/repos/{owner}/{repo}/pulls/{number}").json()

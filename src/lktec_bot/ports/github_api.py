@@ -153,6 +153,29 @@ class CheckRun:
     external_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TreeEntry:
+    """One entry of a git tree, with its full path from the root of the commit.
+
+    ``mode`` is git's: ``100644`` or ``100755`` a regular file, ``120000`` a symbolic link,
+    ``160000`` a submodule (a "gitlink"), ``040000`` a directory. ``type`` is ``blob``, ``tree``
+    or ``commit`` (the last for a submodule).
+    """
+
+    path: str
+    mode: str
+    type: str
+
+
+@dataclass(frozen=True, slots=True)
+class Tree:
+    """Every entry of a commit's tree, recursively. ``truncated``: GitHub did not list them all
+    (its limit for one answer), so the list cannot tell that a path is absent."""
+
+    entries: tuple[TreeEntry, ...]
+    truncated: bool = False
+
+
 class AutoMergeNotNeeded(Exception):
     """GitHub refused to enable auto-merge because the pull request can be merged right now.
 
@@ -194,6 +217,11 @@ class GitHubApi(Protocol):
 
         Without ``ref`` the file is read from the repository's default branch.
         """
+        ...
+
+    def get_tree(self, owner: str, repo: str, sha: str) -> Tree:
+        """Every entry of the tree of commit ``sha``, recursively (submodules are entries of
+        their own; nothing inside one is listed)."""
         ...
 
     def get_pull_request(self, owner: str, repo: str, number: int) -> PullRequest:

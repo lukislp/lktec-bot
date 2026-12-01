@@ -23,6 +23,7 @@ from lktec_bot.application.modules.lockfiles.options import (
 )
 from lktec_bot.application.modules.lockfiles.service import Decision, HandoverError, read_manifest
 from lktec_bot.domain.policy import PolicyError
+from tests.fakes import tree_of
 from tests.test_lockfiles import BRANCH, HEAD, Setup, dependabot_pr, handover
 
 NOTICES = "THIRD-PARTY-NOTICES.md"
@@ -407,6 +408,79 @@ def test_a_derived_file_the_head_does_not_have_yet_is_committed(tmp_path: Path) 
     outcome = setup.lockfiles.commit(7, changed, HEAD)
 
     assert outcome.decision is Decision.COMMITTED
+
+
+IN_SUBMODULE = "external/lib/NOTICES.md"
+IN_SUBMODULE_POLICY = (
+    "version: 1\nmodules:\n  lockfiles:\n    enabled: true\n    derived:\n"
+    f"      - name: notices\n        run: make notices\n        paths: [{IN_SUBMODULE}]\n"
+)
+
+
+def test_a_declared_derived_path_inside_a_submodule_of_the_head_is_refused(
+    tmp_path: Path,
+) -> None:
+    # The policy rule cannot know the repository's submodules; the commit job reads them from
+    # the head's tree.
+    setup = Setup(policy_text=IN_SUBMODULE_POLICY)
+    setup.state.trees[HEAD] = tree_of(["uv.lock"], **{"external/lib": "160000"})
+    changed = handover(tmp_path, {"uv.lock": b"new lock\n", IN_SUBMODULE: b"notices\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.ERROR
+    assert f"{IN_SUBMODULE!r}: lies inside the submodule external/lib" in outcome.reason
+    assert setup.state.commits == []
+    assert {"contents": "write"} not in setup.permissions()
+
+
+@pytest.mark.parametrize(
+    ("special", "reason"),
+    [
+        ({NOTICES: "120000"}, "is a symbolic link at the pull request head"),
+        ({NOTICES: "160000"}, "is a submodule at the pull request head"),
+    ],
+)
+def test_a_derived_path_that_is_not_a_regular_file_at_the_head_is_refused(
+    tmp_path: Path, special: dict[str, str], reason: str
+) -> None:
+    setup = Setup(policy_text=DERIVED)
+    setup.state.trees[HEAD] = tree_of(["uv.lock"], **special)
+    changed = handover(tmp_path, {NOTICES: b"new notices\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.ERROR
+    assert reason in outcome.reason
+    assert setup.state.commits == []
+
+
+def test_a_new_derived_file_in_a_new_directory_is_committed(tmp_path: Path) -> None:
+    # Only a derived file may be new: the default branch's policy names its exact path.
+    setup = Setup(policy_text=IN_SUBMODULE_POLICY)
+    changed = handover(tmp_path, {IN_SUBMODULE: b"notices\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.COMMITTED
+    assert list(setup.state.commits[0][4]) == [IN_SUBMODULE]
+
+
+@pytest.mark.parametrize(
+    "path", ["tools/check-licences.py", f"docs/{NOTICES}", "run.sh", "src/uv.lock.bak"]
+)
+def test_a_path_outside_the_policy_is_refused_even_if_the_head_has_it(
+    tmp_path: Path, path: str
+) -> None:
+    setup = derived_setup()
+    setup.state.ref_files[(HEAD, path)] = "x\n"
+    changed = handover(tmp_path, {NOTICES: b"new notices\n", path: b"y\n"})
+
+    outcome = setup.lockfiles.commit(7, changed, HEAD)
+
+    assert outcome.decision is Decision.ERROR
+    assert f"{path!r}: neither a known lock file" in outcome.reason
+    assert setup.state.commits == []
 
 
 @pytest.mark.parametrize(

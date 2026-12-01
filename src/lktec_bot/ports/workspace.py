@@ -91,8 +91,8 @@ class SourceTree(Protocol):
 
 
 class Checkout(Protocol):
-    """The two reads ``lockfiles uv-pip`` needs of a pull request checkout. A
-    :class:`SourceTree` is one; nothing here needs the prepared tree."""
+    """The reads ``lockfiles uv-pip`` needs of a pull request checkout; nothing here needs the
+    prepared tree."""
 
     def trusted_file(self, path: str) -> str | None:
         """The text of ``path`` on the trusted (default) branch, ``None`` when it is absent."""
@@ -101,6 +101,10 @@ class Checkout(Protocol):
     def head(self, path: str) -> bytes | None:
         """The content of ``path`` in the pull request's checkout, ``None`` when absent or not
         a regular file."""
+        ...
+
+    def head_submodules(self) -> tuple[str, ...]:
+        """The directories that are git submodules in the pull request's head commit."""
         ...
 
 

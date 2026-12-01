@@ -24,7 +24,8 @@ Who controls what:
 
 Nothing here is a security boundary on its own: a dependency can run code while a generator
 restores or installs packages. The boundary is the commit job, which re-reads the policy
-through the API and admits every path through the same allow-list.
+through the API, admits every path through the same allow-list and checks it against the tree
+of the pull request head (never inside a submodule there, a regular file where it exists).
 """
 
 from __future__ import annotations

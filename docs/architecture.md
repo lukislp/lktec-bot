@@ -14,7 +14,7 @@ src/lktec_bot/
     paths.py         which repository paths the bot may write (no absolute, no .., no workflows),
                      and which a policy may declare as generated (exact, never under .github/)
   ports/         protocols the application layer talks to
-    github_api.py    GitHubApi (get_file_content, create_review, enable_auto_merge, create_commit_on_branch, ..., close)
+    github_api.py    GitHubApi (get_file_content, get_tree, create_review, enable_auto_merge, create_commit_on_branch, ..., close)
     token_provider.py TokenProvider.token_for(owner, repo, permissions) -> Token, TokenError
     key_source.py    KeySource.load() -> AppCredentials (app id + private key PEM)
     workspace.py     SourceTree, Checkout, CommandRunner, ProgramRunner, HandoverSink for `lockfiles derive` and `uv-pip` (no GitHub)

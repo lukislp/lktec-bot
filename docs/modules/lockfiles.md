@@ -72,11 +72,26 @@ The command, in this order:
    policy just read from the default branch: a **known lock file name**, or a path listed
    **exactly** under `derived[].paths`, or as a `uv-pip-compile[].output` (at most 2 MiB each). One path that is neither refuses the
    whole handover (`error`, exit 1, nothing committed; only the two read tokens were minted).
-4. Applies the `ecosystems` and `paths` options to the lock files, then reads every remaining
-   file **at the pull request head** through the API and compares it byte for byte with the
-   handed-over copy. What changed is decided here, not by a list from the first job.
-5. Nothing differs: `unchanged`, "nothing to commit", exit 0.
-6. Otherwise runs the `commit` verb, **one commit for the lock files and the derived files
+4. Applies the `ecosystems` and `paths` options to the lock files, then reads the **tree of
+   the pull request head** through the API (`GET /repos/{owner}/{repo}/git/trees/{head}?recursive=1`,
+   with the same read token) and checks every remaining path against it
+   (`head_problem` in [`allowlist.py`](../../src/lktec_bot/application/modules/lockfiles/allowlist.py)):
+   - it must not lie inside a **submodule** of that tree, below a symbolic link or below a file;
+   - where the path exists it must be a **regular file** (mode `100644` or `100755`), never a
+     symbolic link or a submodule;
+   - a **lock file** and a **compiled requirements file** must **already exist** there as such a
+     file. The bot refreshes the files a repository already commits; it never adds one. A
+     derived file may be new, because the default branch's policy names its exact path.
+
+   One path that fails refuses the whole handover, as in step 3 (`error`, exit 1, with every
+   refused path and its reason in the job summary). A tree that GitHub lists only in part
+   (`truncated`, a very large repository) refuses the handover as well: the bot cannot tell
+   where the files lie, so it commits nothing.
+5. Reads every remaining file **at the pull request head** through the API and compares it byte
+   for byte with the handed-over copy. What changed is decided here, not by a list from the
+   first job.
+6. Nothing differs: `unchanged`, "nothing to commit", exit 0.
+7. Otherwise runs the `commit` verb, **one commit for the lock files and the derived files
    together**, onto the pull request's head branch with
    `expectedHeadOid` set to that head, so a push in between makes GitHub refuse the mutation
    instead of the bot overwriting it (the step fails; the next `synchronize` run starts over).
@@ -86,6 +101,19 @@ The command, in this order:
 
 It writes `result` (`ok`, `denied`, `error`), `decision` (`committed`, `unchanged`, `skipped`,
 `denied`, `error`), `reason` and `url` to `$GITHUB_OUTPUT`, and a line to the job summary.
+
+**All or nothing.** The command decides on the handover as a whole: one refused path (step 1,
+3 or 4) means nothing is committed, not even the lock files that would have passed on their
+own. That is the design since the first release and stays so; the regenerating job never hands
+over such a path in a normal run, so a refusal points at a problem to look at, not at a file to
+skip.
+
+**A new lock file is committed by hand.** The regenerating job only refreshes lock files the
+repository already tracks (`git ls-files`, then `git diff` of tracked files), so a Dependabot
+pull request never needs a new one. A project that should get its first `packages.lock.json`
+or `uv.lock` gets it in an ordinary pull request: run the restore or `uv lock` locally and
+commit the file. From then on the bot keeps it current. The same holds for a requirements file
+listed under `uv-pip-compile`: compile it once by hand and commit it.
 
 ## The `commit` verb
 
@@ -144,12 +172,15 @@ reviewed. If that job also held the App key, the pull request's code could use i
   can influence is the artifact.
 - `commit` holds the secrets and never checks out the pull request, and it executes nothing it
   is handed. It treats the artifact as untrusted data: only known lock file names and the
-  derived paths the default branch's policy lists, only plain relative paths, files that really
-  lie inside the handover directory, size capped, the result compared with the head through the
-  API, and the commit goes through the `commit` verb's own path rules. The worst a hostile
-  artifact can do is change the content of a lock file, or of a declared derived file, of the
-  very pull request it was made for, which is what the regenerating job is trusted with anyway;
-  it cannot add another file or touch a workflow.
+  derived paths and `uv pip compile` outputs the default branch's policy lists, only plain
+  relative paths, files that really lie inside the handover directory, size capped, each path
+  checked against the tree of the pull request head read through the API (a regular file of
+  the repository itself, never inside a submodule; a lock file or compiled requirements file
+  that the head already has), the result compared with the head through the API, and the commit
+  goes through the `commit` verb's own path rules. The worst a hostile artifact can do is change
+  the content of a lock file the pull request already has, or of a file the default branch's
+  policy declares, of the very pull request it was made for, which is what the regenerating job
+  is trusted with anyway; it cannot add another file or touch a workflow.
 - `source` finds the bot's commit for both. It needs `actions: read` for that and runs nothing
   else, so the job that runs the pull request's code does not get that permission.
 
@@ -200,8 +231,11 @@ head in the `regenerate` job also fetches the submodules that head pins (`submod
   that collects the changed lock files compares the calling repository's tracked files with
   submodules ignored (`git diff --ignore-submodules=all`), and only tracked `packages.lock.json`
   files of the calling repository are restored in the first place (`git ls-files` does not
-  descend into a submodule). The lock file of a library is refreshed in the library's own
-  repository.
+  descend into a submodule). The commit job does not rely on that: it reads the submodules of
+  the pull request head from the API and refuses the handover if any path lies inside one
+  (lock files, derived files and `uv pip compile` outputs alike), and `lockfiles uv-pip`
+  skips an output inside a submodule before it compiles anything. The lock file of a library
+  is refreshed in the library's own repository.
 - **Derived files see the submodules the default branch pins.** The generators of
   [derived files](#derived-files) run in a separate tree of the default branch's history. git
   leaves the submodule directories of such a tree empty, and a generator that restores a
@@ -263,7 +297,7 @@ modules:
 | ----------------- | ---------------------------------------------------------------------------------------------------- |
 | `name`            | Required. At most 60 characters, letters, digits, space, `.`, `_`, `-`; unique (case-insensitive). What the job summary calls the generator. |
 | `run`             | Required, not blank, at most 2000 characters, no control characters except a line break and a tab. Run as `bash -euo pipefail -c <run>`. |
-| `paths`           | Required, 1 to 8 files, each named **exactly**: a plain relative path (no leading `/`, no drive letter, no `..`, `.` or empty segment, no backslash) of letters, digits and `. _ / @ + - space`, no pattern characters (`* ? [ ] { }`), nothing under `.github/` (case-insensitive: the workflows, the policy file `.github/lktec-bot.yml`, Dependabot's configuration), not `.git/`, not a lock file name (lock files have their own rule). A path belongs to one generator only. A path inside a git submodule is refused when the generators run (the policy rule does not know the repository's submodules): such a file belongs to the other repository. |
+| `paths`           | Required, 1 to 8 files, each named **exactly**: a plain relative path (no leading `/`, no drive letter, no `..`, `.` or empty segment, no backslash) of letters, digits and `. _ / @ + - space`, no pattern characters (`* ? [ ] { }`), nothing under `.github/` (case-insensitive: the workflows, the policy file `.github/lktec-bot.yml`, Dependabot's configuration), not `.git/`, not a lock file name (lock files have their own rule). A path belongs to one generator only. A path inside a git submodule is refused when the generators run and again by the commit job against the pull request head's tree (the policy rule does not know the repository's submodules): such a file belongs to the other repository. |
 | `timeout-minutes` | Optional, 1 to 10, default 5. All generators together at most 15.                                    |
 
 At most 4 generators. A derived file may be at most 2 MiB. Every rule is checked when the policy
@@ -325,7 +359,10 @@ request is an open, non-draft pull request by `dependabot[bot]` with its branch 
 repository and still at the head the files were made for, admits every handed-over path through
 `admit` (a known lock file name, or exactly a `derived[].paths` entry of that policy; regular
 files only, no symlink, no traversal, at most 2 MiB per derived file and 10 MiB per file, at
-most 1000 files; one refused path refuses everything), compares each file with the pull request
+most 1000 files; one refused path refuses everything), checks every path against the tree of
+the pull request head with `head_problem` (not inside a submodule, below a symbolic link or
+below a file; an existing path must be a regular file there; a derived file may be new, a lock
+file may not), compares each file with the pull request
 head and commits those that differ in **one** commit, bound to that head through
 `expectedHeadOid`. The commit carries file contents only: `createCommitOnBranch` cannot set a
 file mode, so an existing file keeps its mode and a new one is a plain non-executable file.
@@ -467,7 +504,9 @@ derived-file generators, through `lktec-bot lockfiles uv-pip`:
 2. The command compiles **in place in the pull request's checkout**, so uv sees the pull
    request's input file and uses its current output as the preferred pins (a package Dependabot
    bumped stays bumped, a pin it dropped is added back). The input and the output must be
-   regular files (no symlink).
+   regular files (no symlink). An output that lies inside a git submodule of the pull request
+   head is skipped with the reason before anything is read or run: with the workflow input
+   `submodules` the checkout holds that submodule's files, which belong to another repository.
 3. It runs with the job's environment minus the credentials, as in the `derive` step, and with a
    timeout of 5 minutes per file.
 4. The workflow runs the **uv it installed at `uv-version`**: the path is looked up right after
@@ -488,7 +527,9 @@ The `commit` job is unchanged in kind. `admit` accepts, besides a known lock fil
 the API from the default branch, with a cap of 2 MiB. The path goes through every existing check
 first (`repo_path_problem`: absolute, `..`, `.git`, `.github/workflows/`) and the declared-path
 rule again. A `requirements.txt` that the policy does not list, or any other path, refuses the
-whole handover, as before; so does the same path in a repository without the option. The file is
+whole handover, as before; so does the same path in a repository without the option. Like a
+lock file, the output must already exist as a regular file at the pull request head, outside
+any submodule of its tree (`head_problem`); otherwise the whole handover is refused. The file is
 compared with the pull request head and committed in the same single commit as the lock files.
 No new permission, no new token.
 

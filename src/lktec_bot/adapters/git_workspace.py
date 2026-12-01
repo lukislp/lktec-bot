@@ -214,6 +214,9 @@ class GitWorkspace:
             return None
         return file.read_bytes()
 
+    def head_submodules(self) -> tuple[str, ...]:
+        return tuple(sorted(self._gitlinks("HEAD")))
+
     def _fingerprint(self, path: str) -> str:
         file = self._tree / path
         if file.is_symlink():
