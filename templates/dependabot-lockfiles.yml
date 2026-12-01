@@ -33,6 +33,9 @@ jobs:
       # Extra egress for the job without secrets only, when a derived-file generator of the
       # policy needs it (docs/modules/lockfiles.md, "Derived files"), e.g. the npm registry:
       # allowed-endpoints: registry.npmjs.org:443
+      # Check out the repository's git submodules (public ones only) where the lock files are
+      # regenerated, when a project references one (docs/modules/lockfiles.md, "Submodules"):
+      # submodules: true
     secrets:
       app-id: ${{ secrets.LKTEC_BOT_APP_ID }}
       private-key: ${{ secrets.LKTEC_BOT_PRIVATE_KEY }}

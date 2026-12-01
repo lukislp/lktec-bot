@@ -35,6 +35,53 @@ def _steps(job: str) -> list[dict[str, Any]]:
     return steps
 
 
+def _inputs() -> dict[str, Any]:
+    document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    # PyYAML reads the key `on` as the boolean True.
+    inputs: dict[str, Any] = document[True]["workflow_call"]["inputs"]
+    return inputs
+
+
+def _checkouts(job: str) -> list[dict[str, Any]]:
+    return [
+        step for step in _steps(job) if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+
+
+def test_submodules_are_opt_in() -> None:
+    declared = _inputs()["submodules"]
+
+    assert declared["type"] == "boolean"
+    assert declared["default"] is False
+
+
+def test_submodules_are_fetched_only_with_the_pull_request_in_the_job_without_secrets() -> None:
+    head, bot = _checkouts("regenerate")
+
+    assert head["with"]["ref"] == "${{ github.event.pull_request.head.sha }}"
+    # Exactly the input: `false` is the action's own default, and never `recursive`.
+    assert head["with"]["submodules"] == "${{ inputs.submodules }}"
+    # The step's default token (the job's, contents: read on the caller) and nothing stronger,
+    # and it is not left behind for the pull request's code.
+    assert head["with"]["persist-credentials"] is False
+    assert not {"token", "ssh-key", "ssh-known-hosts", "repository"} & set(head["with"])
+    # The bot's own checkout in that job, and every other job, never asks for submodules.
+    assert "submodules" not in bot["with"]
+    for job in ("source", "commit"):
+        assert "submodules" not in _text(_jobs()[job])
+        assert all("submodules" not in step.get("with", {}) for step in _checkouts(job))
+
+
+def test_a_submodule_never_reaches_the_handover() -> None:
+    collect = next(step for step in _steps("regenerate") if step.get("id") == "collect")
+
+    # The only source of the lock files that are handed over: tracked files of the calling
+    # repository, with every submodule left out of the comparison.
+    assert "done < <(git diff --name-only -z --ignore-submodules=all)" in collect["run"]
+    assert collect["run"].count("git diff") == 1
+    assert "--recurse-submodules" not in WORKFLOW.read_text(encoding="utf-8")
+
+
 def test_only_the_commit_job_references_a_secret() -> None:
     jobs = _jobs()
 

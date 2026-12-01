@@ -37,9 +37,11 @@ The reusable workflow has three jobs.
 1. **`source`** looks up which commit of the workflow file the run uses (the run lists the
    workflows it references), so that both other jobs install the bot from there. It runs
    nothing of the pull request and holds no secret.
-2. **`regenerate`** checks out the head commit of a Dependabot pull request and runs the
-   ecosystem commands below. It has **no secret**. It collects the lock files that changed
-   (tracked files only, and only the known lock file names) into a handover directory,
+2. **`regenerate`** checks out the head commit of a Dependabot pull request (with its git
+   submodules when the caller sets the input `submodules`, see [Submodules](#submodules)) and
+   runs the ecosystem commands below. It has **no secret**. It collects the lock files that
+   changed (tracked files of the repository itself only, never a file inside a submodule, and
+   only the known lock file names) into a handover directory,
    `manifest.txt` plus `files/<repo-path>`. When the default branch's policy declares
    [derived files](#derived-files), it then installs the bot and runs
    `lktec-bot lockfiles derive`, which adds them to the same directory. When the policy lists
@@ -154,6 +156,56 @@ reviewed. If that job also held the App key, the pull request's code could use i
 All three jobs run with harden-runner in block mode; the endpoint lists are in the workflow. The
 caller can add endpoints to the `regenerate` job only, with the input `allowed-endpoints` (a
 private NuGet feed, the npm registry for a generator); the `commit` job's list is fixed.
+
+## Submodules
+
+A project can reference code that lives in a git submodule, for example a .NET
+`ProjectReference` into `external/<library>`. The workflow checks the repository out without
+submodules by default, so `dotnet restore` of such a project fails: the referenced project file
+is not there. A caller opts in with the workflow input `submodules`:
+
+```yaml
+jobs:
+  lockfiles:
+    uses: lukislp/lktec-bot/.github/workflows/lockfiles.yml@<sha> # vX.Y.Z
+    with:
+      dotnet-version: "10.0.x"
+      submodules: true
+```
+
+`false` is the default, and then nothing changes. With `true`, the checkout of the pull request
+head in the `regenerate` job also fetches the submodules that head pins (`submodules: true` of
+`actions/checkout`: the direct submodules, not nested ones).
+
+- **Only in the job without secrets.** The `source` and `commit` jobs never fetch a submodule,
+  and neither does the checkout of the bot itself.
+- **Public submodules only.** The checkout uses the job's own `GITHUB_TOKEN` (`contents: read`,
+  valid for the calling repository) and no other credential, and `persist-credentials: false`
+  stays, so no token is left in the configuration of the checkout or of a submodule for the pull
+  request's code to find. A submodule in a private repository other than the caller cannot be
+  fetched, and the job then fails at the checkout. This is deliberate: reading it would need a
+  stronger credential in the one job that runs the pull request's code. Leave such a project
+  without a `packages.lock.json`, or do not use the input.
+- **Hosts.** A submodule on `github.com` needs no new endpoint: `github.com:443` is already on
+  the `regenerate` job's list for the checkout itself. A submodule on another host must be
+  public, and its host goes into `allowed-endpoints`.
+- **A submodule is pull request content.** Which repository and commit are fetched is decided
+  by `.gitmodules` and the pinned commit at the pull request head, so a Dependabot
+  `gitsubmodule` update, which moves that pin, is regenerated against the new commit. The
+  submodule's project files are evaluated by `dotnet restore` like the pull request's own. That
+  is the same trust as for the rest of the checkout and for the packages a bump pulls in: the
+  code runs in the job without a secret, and what it can influence is the artifact.
+- **Nothing inside a submodule is committed.** An unlocked restore may rewrite a
+  `packages.lock.json` of a referenced project inside the submodule's working tree. The step
+  that collects the changed lock files compares the calling repository's tracked files with
+  submodules ignored (`git diff --ignore-submodules=all`), and only tracked `packages.lock.json`
+  files of the calling repository are restored in the first place (`git ls-files` does not
+  descend into a submodule). The lock file of a library is refreshed in the library's own
+  repository.
+- **Derived files do not see submodules.** The generators of [derived files](#derived-files)
+  run in a separate tree of the default branch's history, in which submodule directories are
+  empty. A generator that restores a project referencing a submodule fails there; the lock
+  files are committed either way and the job summary names the failure.
 
 ## Derived files
 
@@ -488,7 +540,8 @@ change it only in a fork).
    The triggers are the old caller's (`opened`, `synchronize`, `reopened`), as
    `pull_request_target`, because the App secrets are Actions secrets.
    A derived-file generator that needs a host outside the fixed list goes into
-   `allowed-endpoints`.
+   `allowed-endpoints`. A repository whose locked projects reference a public git submodule
+   sets `submodules: true` ([Submodules](#submodules)).
 4. **Order of the two caller workflows.** Merge the policy first, then in one pull request
    add the new `dependabot-lockfiles.yml` and remove the old caller of `ci-workflows`, so two
    workflows never push to the same branch. The `dependabot-auto-merge.yml` caller (automerge
