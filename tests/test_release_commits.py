@@ -233,3 +233,39 @@ def test_bumped_and_format() -> None:
     assert bumped((1, 2, 3), Bump.NONE) == (1, 2, 3)
     assert bumped((0, 9, 9), Bump.MAJOR) == (1, 0, 0)
     assert format_version((1, 2, 3)) == "1.2.3"
+
+
+BOM = "\ufeff"
+
+
+@pytest.mark.parametrize(
+    ("message", "bump"),
+    [
+        (f"{BOM}feat(a11y): quick wins (#675)", Bump.MINOR),
+        (f"{BOM}fix: a", Bump.PATCH),
+        (f"{BOM}feat!: a", Bump.MAJOR),
+        (f"{BOM} \tfeat: a", Bump.MINOR),
+        (f"{BOM}docs: a", Bump.NONE),
+        ("feat: a", Bump.MINOR),
+        ("fix: a", Bump.PATCH),
+        ("feat!: a", Bump.MAJOR),
+    ],
+)
+def test_a_leading_byte_order_mark_does_not_change_the_bump(message: str, bump: Bump) -> None:
+    assert bump_for(parsed(message), []) is bump
+
+
+def test_a_byte_order_mark_is_not_part_of_the_parsed_text() -> None:
+    result = parsed(f"{BOM}feat(a11y)!: quick wins (#675)\n\nBREAKING CHANGE: gone")
+
+    assert (result.type, result.scope, result.subject, result.notes) == (
+        "feat",
+        "a11y",
+        "quick wins (#675)",
+        ("gone",),
+    )
+    assert BOM not in result.subject
+
+
+def test_a_byte_order_mark_inside_the_header_is_not_removed() -> None:
+    assert parse_commit(commit(f"feat{BOM}: a")) is None

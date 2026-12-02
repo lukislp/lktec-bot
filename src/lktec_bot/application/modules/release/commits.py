@@ -23,6 +23,8 @@ HEADER = re.compile(r"^(\w+)(?:\(([^)]*)\))?(!)?: (.+)$")
 _BREAKING_NOTE = re.compile(r"^BREAKING[ -]CHANGE:[ \t]*(.*)$")
 _MERGE_PREFIXES = ("Merge pull request", "Merge branch", "Merge remote-tracking branch")
 _VERSION = re.compile(rf"^{SEMVER_CORE}\Z")
+# A byte order mark some editors and tools put in front of the message is not part of the header.
+_BOM = "\ufeff"
 
 Version = tuple[int, int, int]
 
@@ -45,7 +47,7 @@ def parse_commit(commit: CommitInfo) -> ParsedCommit | None:
     Merge commits and headers that do not follow ``type(scope)!: subject`` are ignored.
     """
     lines = commit.message.replace("\r\n", "\n").split("\n")
-    header = lines[0].strip()
+    header = _normalise_header(lines[0])
     if header.startswith(_MERGE_PREFIXES):
         return None
     match = HEADER.match(header)
@@ -56,6 +58,15 @@ def parse_commit(commit: CommitInfo) -> ParsedCommit | None:
     breaking = bool(bang) or bool(found)
     notes = tuple(text for text in found if text) or ((subject,) if breaking else ())
     return ParsedCommit(commit.sha, commit_type, scope or None, subject, breaking, notes)
+
+
+def _normalise_header(line: str) -> str:
+    """The headline without a leading byte order mark and without surrounding whitespace.
+
+    The one place a header is cleaned, so the type, the scope and the changelog subject all
+    derive from the same text.
+    """
+    return line.lstrip(_BOM + " \t").rstrip()
 
 
 def _breaking_notes(body: Sequence[str]) -> list[str]:
