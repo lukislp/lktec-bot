@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   release:
-    uses: lukislp/lktec-bot/.github/workflows/release.yml@fdeb70dedce46ff4ac74a465d89ea1e8c4a8ba1e # v0.13.0
+    uses: lukislp/lktec-bot/.github/workflows/release.yml@1a1eaa0ceb58e998e25eb1b9002831f00305aa74 # v0.14.0
     secrets:
       app-id: ${{ secrets.LKTEC_BOT_APP_ID }}
       private-key: ${{ secrets.LKTEC_BOT_PRIVATE_KEY }}
@@ -88,7 +88,7 @@ jobs:
         run: gh release upload "$TAG" dist/*.tar.gz dist/*.whl --clobber
       # Keyless Sigstore signature bundle per file, uploaded next to it, so a download can be
       # verified offline (see docs/releases.md and SECURITY.md).
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the release assets and attach the signature bundles
         run: |
           for f in dist/*.tar.gz dist/*.whl; do
