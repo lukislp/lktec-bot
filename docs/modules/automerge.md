@@ -85,8 +85,8 @@ These rows are manual:
 The title is read only when the body has no such table, and then only in the `from A to B` form.
 Renovate's default title (`update x to v1.2.3`) names only the new version, so it is not enough.
 
-The studylife release pin of `lukislp/studylife-app` (a regex manager that raises
-`studylife.version`, for example `v3.34.4` to `v3.34.5`) is an ordinary row (`lukislp/studylife`,
+The studyatrium release pin of `lukislp/studyatrium-app` (a regex manager that raises
+`studylife.version`, for example `v3.34.4` to `v3.34.5`) is an ordinary row (`lukislp/studyatrium`,
 `patch`) and is armed like any patch or minor.
 
 The rest is the same as for Dependabot (exclude list, majors, workflow files, `merge-ready`), with
