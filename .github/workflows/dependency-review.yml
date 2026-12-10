@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   review:
-    uses: lukislp/ci-workflows/.github/workflows/dependency-review.yml@bfb654f78ca5c51b596a236fca97c234a9791054 # v1.11.14
+    uses: lukislp/ci-workflows/.github/workflows/dependency-review.yml@41145bd7511af65b4b6d1df713dc491b8a95fbfb # v1.11.18
     # pull-requests: write is what the summary comment needs; the called workflow keeps
     # contents at read. Drop it together with comment-summary-in-pr: never.
     permissions:

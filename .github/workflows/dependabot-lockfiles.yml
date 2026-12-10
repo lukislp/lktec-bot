@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   lockfiles:
-    uses: lukislp/lktec-bot/.github/workflows/lockfiles.yml@1a1eaa0ceb58e998e25eb1b9002831f00305aa74 # v0.14.0
+    uses: lukislp/lktec-bot/.github/workflows/lockfiles.yml@9e56b918b98cff392388c3c2b1305e83b115ed05 # v0.15.5
     with:
       uv-version: "0.12.24" # the pin of ci.yml
       python-version: "3.13"
