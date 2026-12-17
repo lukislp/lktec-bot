@@ -23,8 +23,12 @@ permissions:
 
 jobs:
   verbs:
-    # A pull request from a fork has no secrets, so there is nothing to verify there.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    # A pull request from a fork has no secrets, and neither has a run Dependabot triggers
+    # (it only sees Dependabot secrets), so there is nothing to verify there. A later push by
+    # lktec-bot to the same pull request runs with the secrets again.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.fork == false && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
