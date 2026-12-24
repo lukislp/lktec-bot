@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   release:
-    uses: lukislp/lktec-bot/.github/workflows/release.yml@e9df1a5b6b7e9682ed94b3899f1f6571e2a42724 # v0.15.7
+    uses: lukislp/lktec-bot/.github/workflows/release.yml@624d29d1854928402fecf752ea8dda5ca57f7d59 # v0.15.10
     secrets:
       app-id: ${{ secrets.LKTEC_BOT_APP_ID }}
       private-key: ${{ secrets.LKTEC_BOT_PRIVATE_KEY }}
@@ -43,7 +43,7 @@ jobs:
       UV_VERSION: "0.12.24"
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: block
           allowed-endpoints: >
